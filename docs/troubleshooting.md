@@ -19,3 +19,16 @@
 | tool result `httpStatus: 502, stage: token-exchange` with `AADSTS65001` | MCP server principal not granted `Claims.*` on the Claims API | re-run `Configure-McpEntra.ps1` (step [2]) |
 | tool result `httpStatus: 502, stage: token-exchange` with `AADSTS7000215` / `invalid_client` | MCP server secret wrong or expired | `Configure-McpEntra.ps1 -NewSecret` |
 | `AADSTS9010010` from a third-party MCP client | it sent `resource=http://localhost:5002/mcp`, which is not an identifier URI | [section 8C](mcp-server.md#8c-localhost-limitation) |
+
+On-prem workload lab ([section 10](spiffe-onprem.md)):
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `AADSTS70021` or `AADSTS700213` no matching federated identity record | the federated credential is minutes old, or `iss` / `sub` / `aud` of the JWT-SVID differ from it by a character | wait and retry; compare the workload trace with section [3] of `Configure-SpiffeEntra.ps1` (re-run with `-Force` after a redeploy changed the issuer) |
+| `AADSTS7002134` on token request 2 | `fmi_path` names an agent identity that belongs to another blueprint | use the on-prem agent identity; this is negative test N5 |
+| workload says "no identity issued for this process" | the process does not match the registration entry (uid, Node binary, unit `claims-agent-spiffe.service`), or the agent has not synced the entry yet | start it with `systemctl start claims-agent-spiffe`; wait a few seconds after enrolling |
+| SPIRE agent fails to start, `tpm` attestation refused | the host's EK hash is not in `/etc/spire/server/tpm-ek-hashes` on VM1 | `enroll-node.sh enroll`, or re-run `Deploy-SpiffeLab.ps1 -SkipInfra` |
+| no key set at `<issuer>/keys` | VM1's managed identity role on the storage account has not propagated, or the static website is not enabled | `journalctl -u spire-server` on VM1; re-run `Deploy-SpiffeLab.ps1` |
+| Entra rejects the SVID signature after VM1 was rebuilt | new SPIRE keys; Entra still caches the old key set | wait for the cache to refresh; keep `/var/lib/spire/server` when rebuilding |
+| `Permission denied (publickey)` or SSH times out | `-AllowSshFrom` is not your current public address, or the key has a passphrase | redeploy with the right address; the deploy script creates the key without a passphrase |
+| setup script fails with `$'\r': command not found` | CRLF line endings reached the VM | `git add --renormalize .` with `.gitattributes` in place, then re-run |

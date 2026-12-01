@@ -14,6 +14,7 @@ Contents
 6. [Browser sign-in and token minting](#6-browser-sign-in-and-token-minting)
 7. [Choosing the identity: decision flow](#7-choosing-the-identity-decision-flow)
 8. [Code structure of the host application](#8-code-structure-of-the-host-application)
+9. [On-prem workload: SPIFFE/SPIRE + TPM](#9-on-prem-workload-spiffespire--tpm)
 
 ---
 
@@ -607,3 +608,65 @@ agent loop sets the scheme name itself from the `IdentityMode`) and `WithAgentId
 agent identity the token represents). Everything else is ordinary application code. The MCP server
 (`claims-mcp/server.mjs`) has no identity choice to make: it validates, authorizes, and exchanges
 with the one credential it owns.
+
+---
+
+## 9. On-prem workload: SPIFFE/SPIRE + TPM
+
+The optional lab in [On-prem workload](spiffe-onprem.md). The blueprint here has no secret: its only
+credential is a federated credential that trusts one SPIFFE ID. VM2 stands in for a machine outside
+Azure (no managed identity, no public IP); its identity starts at the TPM.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant T as vTPM (VM2)
+    participant G as SPIRE agent (VM2, root)
+    participant W as Workload claims-agent-spiffe<br/>uid svc-claims-agent
+    participant S as SPIRE server (VM1)
+    participant O as Storage static website<br/>issuer: discovery document + keys
+    participant E as Entra token service
+    participant A as Claims API (VM1 :5001)
+
+    Note over S,O: SPIRE publishes its public keys (managed identity of VM1, write only)
+    S->>O: PUT keys (JWKS) whenever the bundle changes
+
+    Note over G,S: Node attestation, at every agent start
+    G->>S: endorsement key (EK) + attestation key parameters
+    S->>S: EK hash on the allowlist?
+    S-->>G: credential activation challenge
+    G->>T: ActivateCredential
+    T-->>G: secret
+    G->>S: secret
+    S-->>G: agent SVID .../spire/agent/tpm/{ek-hash}
+
+    Note over W,G: Workload attestation, at every fetch
+    W->>G: FetchJWTSVID(aud api://AzureADTokenExchange) over the Unix socket
+    G->>G: caller pid: uid, executable path, systemd unit match the entry?
+    G->>S: sign JWT-SVID for .../agents/claims-onprem
+    S-->>G: JWT-SVID (RS256, 5 minutes)
+    G-->>W: JWT-SVID iss = issuer, sub = SPIFFE ID
+
+    Note over W,E: The SVID authenticates the BLUEPRINT
+    W->>E: client_id = on-prem blueprint, fmi_path = agent identity,<br/>client_assertion = JWT-SVID
+    E->>O: GET openid-configuration and keys (cached)
+    O-->>E: RSA public keys
+    E-->>W: T1 (exchange token)
+    W->>E: client_id = agent identity, client_assertion = T1,<br/>scope = Claims API .default
+    E-->>W: access token azp = agent identity,<br/>roles = [Claims.Analyze.All], xms_par_app_azp = on-prem blueprint
+    W->>A: POST /claims/analyze
+    A-->>W: 200 (agent identity, app-only)
+    rect rgb(255, 243, 230)
+        W->>A: POST /claims/archive
+        A-->>W: 403 needs Claims.Archive or Claims.Archive.All
+    end
+```
+
+What each party trusts:
+
+| Party | Trusts | Because |
+| --- | --- | --- |
+| SPIRE server | the on-prem host | its TPM answered a challenge only the enrolled endorsement key can answer |
+| SPIRE agent | the workload process | the kernel reports its uid, executable and systemd unit, and they match the registration entry |
+| Entra | the JWT-SVID | it is signed by a key published at the issuer URL, and `iss`, `sub`, `aud` match the federated credential exactly |
+| Claims API | the access token | it is an ordinary Entra token for an agent identity; SPIFFE is invisible to it |

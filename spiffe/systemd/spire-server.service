@@ -1,0 +1,23 @@
+[Unit]
+Description=SPIRE server (SPIFFE lab, docs/spiffe-onprem.md)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=spire
+Group=spire
+ExecStart=/opt/spire/bin/spire-server run -config /etc/spire/server/server.conf
+RuntimeDirectory=spire/server
+RuntimeDirectoryMode=0750
+StateDirectory=spire/server
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+# The external TPM plugin talks to the server over a socket it creates in the temp directory.
+PrivateTmp=true
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

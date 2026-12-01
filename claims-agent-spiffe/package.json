@@ -1,0 +1,20 @@
+{
+  "name": "claims-agent-spiffe",
+  "version": "1.0.0",
+  "description": "Agent workload for the SPIFFE/SPIRE on-prem lab: fetches a JWT-SVID from the local SPIRE agent, exchanges it at Microsoft Entra for Agent ID tokens (no Entra secret on the machine) and calls the Claims API.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "agent.mjs",
+  "scripts": {
+    "start": "node agent.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@grpc/grpc-js": "^1.14.7",
+    "@grpc/proto-loader": "^0.8.1"
+  }
+}

@@ -124,9 +124,22 @@ playground sub-tab has presets for User1-3 and Agent4; their object ids come fro
 
 Restart the web app after the script so it picks up `appsettings.json`.
 
+## On-prem agent (optional lab)
+
+The [on-prem workload lab](spiffe-onprem.md) adds a fifth agent identity under a blueprint of its
+own, created by `Configure/Configure-SpiffeEntra.ps1`, not by `Configure-Entra.ps1`.
+
+| Agent | Blueprint | Entra permissions | PDP registry | What it shows |
+| --- | --- | --- | --- | --- |
+| POC Claims OnPrem Agent | POC Claims OnPrem Blueprint: no secret, no certificate, one federated credential for the SPIFFE ID `spiffe://<trust-domain>/agents/claims-onprem` | Claims API: `Claims.Analyze.All` (application) | not registered | A workload outside Azure authenticating as its blueprint with a TPM-rooted SPIRE JWT-SVID |
+
+It is kept apart from Agent1-4 on purpose: a federated credential lets its holder act as any agent
+identity of that blueprint.
+
 ## Clean up
 
 The script doesn't delete anything from Entra. To remove the test objects, delete the users
 `poc-claims-user1`..`4`, the three *POC Claims Adjusters* groups, and the agent identities ending in
 *(Agent2)*, *(Agent3)* and *(Agent4)* in the Entra admin center. Agent1 is the agent from
 [4D](entra-setup.md#4d-poc-claims-analysis-agent-the-agent-identity), so keep it for the local tabs.
+The on-prem lab has its own clean-up: `Configure-SpiffeEntra.ps1 -Remove` and `Deploy-SpiffeLab.ps1 -Remove`.

@@ -1,0 +1,19 @@
+[Unit]
+Description=SPIRE agent (SPIFFE lab, docs/spiffe-onprem.md)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# root: reads /proc/<pid>/exe of callers (unix:path selector) and the TPM device.
+User=root
+# The agent tightens its umask; create the socket directory first so other users can reach the socket.
+ExecStartPre=/usr/bin/install -d -m 0755 /run/spire/agent/public
+ExecStart=/opt/spire/bin/spire-agent run -config /etc/spire/agent/agent.conf
+RuntimeDirectory=spire/agent
+RuntimeDirectoryMode=0755
+StateDirectory=spire/agent
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

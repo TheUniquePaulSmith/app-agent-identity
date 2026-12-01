@@ -43,7 +43,8 @@ downstream API can tell the actors apart:
 
 - An **agent identity blueprint** is a special application object. It is the
   only agent object that **holds a credential** (secret, certificate, or a
-  federated managed identity). One blueprint can create many agent identities.
+  federated identity credential: a managed identity, or an external OIDC issuer such as SPIRE, as in
+  the [on-prem workload lab](spiffe-onprem.md)). One blueprint can create many agent identities.
 - An **agent identity** is a special service principal created from a
   blueprint. It has **no credential of its own**. The blueprint acquires tokens
   *as* the agent identity (the SDK does this through a federated-credential

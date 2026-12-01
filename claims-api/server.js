@@ -21,6 +21,7 @@
 // Settings come from environment variables, else from config.json next to this
 // file (git-ignored; copy config.sample.json):
 //      TENANT_ID, CLAIMS_API_APP_ID (required), PORT (default 5001),
+//      HOST (optional bind address, default all interfaces),
 //      KNOWN_AGENT_APP_IDS, KNOWN_MCP_APP_IDS (app ids of MCP servers,
 //      labelled as intermediaries), CLOCK_TOLERANCE_SECONDS (default 60).
 
@@ -47,6 +48,7 @@ const required = (key) => {
 };
 
 const PORT = cfg("PORT", 5001);
+const HOST = cfg("HOST", ""); // optional bind address; empty = all interfaces (the default)
 const TENANT_ID = required("TENANT_ID");
 const CLAIMS_API_APP_ID = required("CLAIMS_API_APP_ID");
 const EXPECTED_AUDIENCES = [CLAIMS_API_APP_ID, `api://${CLAIMS_API_APP_ID}`];
@@ -430,8 +432,8 @@ const server = http.createServer(async (req, res) => {
   return send(res, 200, { ...route.handle(body), _debug: { tokenInfo } });
 });
 
-server.listen(PORT, () => {
-  console.log(`Debug Claims API listening on http://localhost:${PORT}`);
+server.listen(PORT, HOST || undefined, () => {
+  console.log(`Debug Claims API listening on http://${HOST || "localhost"}:${PORT}`);
   console.log("Token validation (jose):");
   console.log(`  issuer    : ${ISSUER}`);
   console.log(`  tenant    : ${TENANT_ID}`);
