@@ -120,6 +120,7 @@ Portal → App registrations → POC Claims Web:
    $secret.SecretText   # -> AgentBlueprint:ClientCredentials[0]:ClientSecret
    ```
    Production guidance is a federated managed identity or certificate, not a secret.
+   [4G](#4g-on-prem-blueprint-with-a-spiffe-federated-credential-optional) shows a blueprint with a federated credential and no secret.
 3. Expose the `access_agent` scope (needed only for scenario 4). Use the blueprint's
    **application** object id (equal to its app id), not the principal id, and send the
    `OData-Version` header as the docs do:
@@ -136,7 +137,7 @@ Portal → App registrations → POC Claims Web:
    # verify:
    (Invoke-MgGraphRequest -Method GET -Headers $graphHeaders -Uri "https://graph.microsoft.com/v1.0/applications/$blueprintObjId`?`$select=identifierUris,api").identifierUris
    ```
-   Symptom of the wrong id: `Request_ResourceNotFound` for `e1dd3704-…`, which is the principal.
+   Symptom of the wrong id: `Request_ResourceNotFound` for `<blueprint-principal-id>`, which is the principal.
 4. Permissions for the agent: pick **one** of the two models below (both exist in this tenant
    today; to see which one is in effect, remove one and read the token).
 
@@ -217,3 +218,41 @@ Create them all (needs User Administrator and Groups Administrator in addition t
 The local tabs only need Agent1 and one signed-in user; the groups and Agents 2-4 matter for the
 [gateway](gateway.md). Every permission, group membership and expected decision is listed in
 [Test identities](test-identities.md).
+
+## 4G. On-prem blueprint with a SPIFFE federated credential (optional)
+
+Only for the [on-prem workload lab](spiffe-onprem.md). `Configure/Configure-SpiffeEntra.ps1` does all
+of this; the steps are listed so you can see what it creates or do it by hand. It uses the Azure CLI
+sign-in (`az rest`), so there is one sign-in for the whole lab.
+
+1. A **separate** agent identity blueprint, `POC Claims OnPrem Blueprint`, and its principal, as in
+   [4C](#4c-poc-claims-analysis-agent-blueprint) step 1. Do **not** add a secret or certificate.
+2. A federated credential on the blueprint's **application** object. In the admin center:
+   blueprint → **Credentials** → **Federated credentials** → **Add credential** → **Other issuer**.
+   With Graph:
+   ```powershell
+   $body = @{
+     name      = "spire-claims-onprem"
+     issuer    = "https://<account>.z##.web.core.windows.net"          # the lab's storage static website
+     subject   = "spiffe://<trust-domain>/agents/claims-onprem"         # the workload's SPIFFE ID
+     audiences = @("api://AzureADTokenExchange")
+   } | ConvertTo-Json
+   # POST https://graph.microsoft.com/v1.0/applications/<onprem-blueprint-object-id>/federatedIdentityCredentials
+   ```
+   Issuer, subject and audience are matched exactly and case-sensitively against the `iss`, `sub`
+   and `aud` of the JWT-SVID. No wildcards. A new credential takes a few minutes to be accepted
+   (`AADSTS70021` until then).
+3. The agent identity `POC Claims OnPrem Agent`, created with **your own** delegated token:
+   `POST /v1.0/servicePrincipals/microsoft.graph.agentIdentity` with `displayName`,
+   `agentIdentityBlueprintId` and `sponsors@odata.bind`. A blueprint owner may do this, so the
+   blueprint never needs a credential of its own for provisioning. (`Configure-Entra.ps1` creates
+   Agent1-4 with the shared blueprint's secret instead.)
+4. `Claims.Analyze.All` on the Claims API for that agent identity, as in
+   [4D](#4d-poc-claims-analysis-agent-the-agent-identity). Not `Claims.Archive.All`.
+
+Check: the blueprint's **Credentials** page shows 0 certificates, 0 client secrets and 1 federated
+credential.
+
+Why a blueprint of its own, and not a federated credential on the blueprint from 4C: the credential
+authenticates the blueprint, and a blueprint can act as any of its agent identities. See
+[the trust gap](spiffe-onprem.md#10d-the-mapping-and-the-trust-gap).

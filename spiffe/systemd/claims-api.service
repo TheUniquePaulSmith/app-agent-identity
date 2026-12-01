@@ -1,0 +1,20 @@
+[Unit]
+Description=Mock POC Claims API (claims-api/server.js) for the SPIFFE lab
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=svc-claims-api
+WorkingDirectory=/opt/claims-api
+Environment=HOST=@@SPIRE_SERVER_IP@@
+Environment=PORT=5001
+Environment=TENANT_ID=@@TENANT_ID@@
+Environment=CLAIMS_API_APP_ID=@@CLAIMS_API_APP_ID@@
+ExecStart=/opt/node/bin/node /opt/claims-api/server.js
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

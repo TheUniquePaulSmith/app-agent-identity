@@ -1,0 +1,24 @@
+# SPIRE agent (VM2, the "on-prem" host). Rendered by spiffe/setup/setup-onprem-host.sh.
+agent {
+    data_dir          = "/var/lib/spire/agent"
+    log_level         = "INFO"
+    server_address    = "@@SPIRE_SERVER_IP@@"
+    server_port       = "8081"
+    socket_path       = "/run/spire/agent/public/api.sock"
+    trust_domain      = "@@TRUST_DOMAIN@@"
+    # The server's trust bundle, copied here at setup. Never insecure_bootstrap.
+    trust_bundle_path = "/etc/spire/agent/bootstrap.crt"
+}
+
+plugins {
+    NodeAttestor "tpm" {
+        plugin_cmd      = "/opt/spire/plugins/tpm_attestor_agent"
+        plugin_checksum = "@@TPM_AGENT_PLUGIN_SHA256@@"
+        plugin_data {}
+    }
+    # Nothing on disk: every agent start has to prove the TPM again.
+    KeyManager "memory" { plugin_data {} }
+    # unix: uid and executable path of the calling process. systemd: the unit it runs in.
+    WorkloadAttestor "unix" { plugin_data { discover_workload_path = true } }
+    WorkloadAttestor "systemd" { plugin_data {} }
+}

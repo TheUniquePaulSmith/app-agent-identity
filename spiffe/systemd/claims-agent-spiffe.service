@@ -1,0 +1,17 @@
+[Unit]
+Description=On-prem claims agent workload (claims-agent-spiffe/agent.mjs)
+After=spire-agent.service
+Requires=spire-agent.service
+
+# Started on demand (systemctl start claims-agent-spiffe); it runs once and exits.
+# The unit name is part of the workload's identity: the SPIRE registration entry has the
+# selector systemd:id:claims-agent-spiffe.service.
+[Service]
+Type=oneshot
+User=svc-claims-agent
+WorkingDirectory=/opt/claims-agent-spiffe
+Environment=SPIFFE_ENDPOINT_SOCKET=unix:///run/spire/agent/public/api.sock
+ExecStart=/opt/node/bin/node /opt/claims-agent-spiffe/agent.mjs
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true

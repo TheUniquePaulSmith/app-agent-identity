@@ -1,0 +1,48 @@
+# SPIRE server (VM1). Rendered by spiffe/setup/setup-spire-server.sh; the placeholder tokens come from lab.env.
+server {
+    bind_address = "@@SPIRE_SERVER_IP@@"   # private VNet address; the NSG allows 8081 from the on-prem host only
+    bind_port    = "8081"
+    socket_path  = "/run/spire/server/private/api.sock"
+    trust_domain = "@@TRUST_DOMAIN@@"
+    data_dir     = "/var/lib/spire/server"
+    log_level    = "INFO"
+
+    # iss claim of every JWT-SVID. Must equal the federated credential's issuer, character for character.
+    jwt_issuer   = "@@ISSUER_URL@@"
+    # Entra accepts RS256 only; SPIRE defaults to ES256. ca_key_type keeps every published key RSA.
+    jwt_key_type = "rsa-2048"
+    ca_key_type  = "rsa-2048"
+    # Fewer signing-key rotations. Keys live under data_dir so they survive restarts: Entra caches issuer keys.
+    ca_ttl                = "168h"
+    default_x509_svid_ttl = "1h"
+    default_jwt_svid_ttl  = "5m"
+}
+
+plugins {
+    DataStore "sql" {
+        plugin_data {
+            database_type     = "sqlite3"
+            connection_string = "/var/lib/spire/server/datastore.sqlite3"
+        }
+    }
+    KeyManager "disk" {
+        plugin_data { keys_path = "/var/lib/spire/server/keys.json" }
+    }
+    # Node attestation rooted in the node's TPM: credential activation against the endorsement key (EK).
+    # A node is trusted only if a file named after its EK public key hash exists in hash_path.
+    NodeAttestor "tpm" {
+        plugin_cmd      = "/opt/spire/plugins/tpm_attestor_server"
+        plugin_checksum = "@@TPM_SERVER_PLUGIN_SHA256@@"
+        plugin_data { hash_path = "/etc/spire/server/tpm-ek-hashes" }
+    }
+    # Publishes the public signing keys (JWKS) to the storage static website Entra reads.
+    # No credential in this file: the plugin uses the VM's managed identity.
+    BundlePublisher "azure_blob" {
+        plugin_data {
+            storage_account_name = "@@STORAGE_ACCOUNT@@"
+            container_name       = "$web"
+            blob_name            = "keys"
+            format               = "jwks"
+        }
+    }
+}

@@ -2,6 +2,7 @@
   "name": "claims-api-azure",
   "version": "1.0.0",
   "description": "Hosted POC Claims API (PEP 3): validates Entra tokens with jose, asks the AuthZEN PDP per record, and reads/changes claim records in Azure Table storage.",
+  "license": "MIT",
   "type": "module",
   "main": "server.mjs",
   "scripts": {
