@@ -282,3 +282,14 @@ function Initialize-PdpEntities($Table, [string] $AppsPath) {
         else { Set-PdpEntity $Table $r.kind $id $r.p; Write-Host "    $($r.kind)/$id added" -ForegroundColor Green }
     }
 }
+
+# appsettings.json may hold the tenant as a domain name (contoso.onmicrosoft.com). Sign-in accepts
+# either form, but the iss claim of every token carries the tenant GUID, so anything that VALIDATES
+# tokens needs the GUID. Returns the GUID for a domain name; a GUID is returned unchanged.
+function Resolve-TenantGuid([string] $Tenant) {
+    if ($Tenant -as [guid]) { return $Tenant.ToLower() }
+    $issuer = (Invoke-RestMethod "https://login.microsoftonline.com/$Tenant/v2.0/.well-known/openid-configuration").issuer
+    $guid = ([uri]$issuer).Segments[1].TrimEnd("/")
+    if (-not ($guid -as [guid])) { throw "Could not resolve tenant '$Tenant' to a tenant id (issuer: $issuer)." }
+    return $guid.ToLower()
+}

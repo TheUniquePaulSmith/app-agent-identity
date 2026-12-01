@@ -61,7 +61,7 @@ $sshConfig  = Join-Path $HOME ".ssh/poc-spiffe-lab.config"
 $knownHosts = Join-Path $HOME ".ssh/poc-spiffe-lab.known_hosts"
 $workloadConfig = Join-Path $root "claims-agent-spiffe/config.json"
 
-# Read-JsonWithComments, Resolve-Setting, Set-JsonConfig
+# Read-JsonWithComments, Resolve-Setting, Resolve-TenantGuid, Set-JsonConfig
 . (Join-Path $PSScriptRoot "GatewayConfigFiles.ps1")
 
 $lab = if (Test-Path $labPath) { Get-Content $labPath -Raw | ConvertFrom-Json -AsHashtable } else { @{} }
@@ -86,6 +86,8 @@ if ($Remove) {
 
 if (-not $NamePrefix) { throw "Pass -NamePrefix (lowercase letters and digits, 3-11 chars) on the first run." }
 $TenantId       = Resolve-Setting $TenantId       "TenantId"       $appsPath "HostApplication:TenantId", "AgentBlueprint:TenantId"
+# Token validation (the mock Claims API) and tenant comparisons need the GUID, not a domain name.
+$TenantId       = Resolve-TenantGuid $TenantId
 $ClaimsApiAppId = Resolve-Setting $ClaimsApiAppId "ClaimsApiAppId" $appsPath "DownstreamApis:ClaimsApiAsAgent:Scopes:0"
 $spiffeId = "spiffe://$TrustDomain/agents/claims-onprem"
 

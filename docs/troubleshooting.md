@@ -30,5 +30,6 @@ On-prem workload lab ([section 10](spiffe-onprem.md)):
 | SPIRE agent fails to start, `tpm` attestation refused | the host's EK hash is not in `/etc/spire/server/tpm-ek-hashes` on VM1 | `enroll-node.sh enroll`, or re-run `Deploy-SpiffeLab.ps1 -SkipInfra` |
 | no key set at `<issuer>/keys` | VM1's managed identity role on the storage account has not propagated, or the static website is not enabled | `journalctl -u spire-server` on VM1; re-run `Deploy-SpiffeLab.ps1` |
 | Entra rejects the SVID signature after VM1 was rebuilt | new SPIRE keys; Entra still caches the old key set | wait for the cache to refresh; keep `/var/lib/spire/server` when rebuilding |
+| workload trace shows 401 `issuer mismatch` from the Claims API, naming `<domain>.onmicrosoft.com` | the lab was set up before the scripts resolved a tenant domain name in `appsettings.json` to the tenant id | re-run `Deploy-SpiffeLab.ps1 -SkipInfra -Run` |
 | `Permission denied (publickey)` or SSH times out | `-AllowSshFrom` is not your current public address, or the key has a passphrase | redeploy with the right address; the deploy script creates the key without a passphrase |
 | setup script fails with `$'\r': command not found` | CRLF line endings reached the VM | `git add --renormalize .` with `.gitattributes` in place, then re-run |

@@ -56,10 +56,12 @@ $labPath   = Join-Path $PSScriptRoot "spiffe-lab.local.json"
 $workloadConfigPath = Join-Path $root "claims-agent-spiffe/config.json"
 $ficName   = "spire-claims-onprem"
 
-# Read-JsonWithComments, Resolve-Setting, Set-JsonConfig
+# Read-JsonWithComments, Resolve-Setting, Resolve-TenantGuid, Set-JsonConfig
 . (Join-Path $PSScriptRoot "GatewayConfigFiles.ps1")
 
 $TenantId       = Resolve-Setting $TenantId       "TenantId"       $appsPath "HostApplication:TenantId", "AgentBlueprint:TenantId"
+# Token validation (the mock Claims API) and tenant comparisons need the GUID, not a domain name.
+$TenantId       = Resolve-TenantGuid $TenantId
 $ClaimsApiAppId = Resolve-Setting $ClaimsApiAppId "ClaimsApiAppId" $appsPath "DownstreamApis:ClaimsApiAsAgent:Scopes:0"
 $lab = if (Test-Path $labPath) { Get-Content $labPath -Raw | ConvertFrom-Json -AsHashtable } else { @{} }
 if (-not $Issuer)       { $Issuer = $lab["issuerUrl"] }
