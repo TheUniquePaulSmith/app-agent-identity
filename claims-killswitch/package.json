@@ -2,6 +2,7 @@
   "name": "claims-killswitch",
   "version": "1.0.0",
   "description": "Kill switch service for the POC: single writer of the Redis kill list. Receives Poc.Agent.Killed / Poc.Agent.Restored CloudEvents from Event Grid, writes an audit trail to Azure Table storage and syncs Entra accountEnabled drift.",
+  "license": "MIT",
   "type": "module",
   "main": "server.mjs",
   "scripts": {

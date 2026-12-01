@@ -10,6 +10,10 @@ It is a teaching aid, not a production pattern. Secrets live in a local, git-ign
 `appsettings.json`. The downstream API is a mock (it validates tokens for real, but its business
 logic is stubbed). Bearer tokens are handed out through a browser endpoint.
 
+> **Disclaimer.** This is an independent proof of concept. It is not an official Microsoft product,
+> sample or guidance, and it is not affiliated with, endorsed by or supported by Microsoft.
+> Microsoft, Microsoft Entra and Azure are trademarks of the Microsoft group of companies.
+
 ## What it demonstrates
 
 > **Where the code runs does not pick the identity. The logical actor performing the operation
@@ -24,6 +28,9 @@ logic is stubbed). Bearer tokens are handed out through a browser endpoint.
   passing it through.
 - **Per-call authorization and a kill switch** (optional, in Azure): API Management, an AuthZEN
   + Cedar PDP, and an Event Grid driven kill list.
+- **A blueprint with no secret, for a workload outside Azure** (optional lab): SPIFFE/SPIRE attests
+  the host by its TPM and the process by uid and unit, and Entra accepts the resulting JWT-SVID as
+  the blueprint's credential.
 
 The six direct scenarios, the four agent-loop chat modes and the permissions behind each are on
 one page: [Scenarios at a glance](docs/scenarios.md).
@@ -64,6 +71,18 @@ stay local; tool calls go out to Azure. Web UI tab: *Local LLM & Gateway MCP*. D
 | Claims, kill audit, PDP registry | (deployed by Bicep) | Storage tables | `Claims`, `KillAudit`, `PdpEntities` |
 | Infrastructure and Entra setup | `Configure/Bicep/main.bicep`, `Configure/*.ps1` | PowerShell 7 + Azure CLI | Deploys everything above and writes the URLs and keys into `appsettings.json` |
 
+### On-prem workload lab (SPIFFE/SPIRE + TPM)
+
+A third, optional piece with no tab in the web UI: two Azure VMs, deployed by
+`Configure/Deploy-SpiffeLab.ps1`. Details: [On-prem workload](docs/spiffe-onprem.md).
+
+| Piece | Path | Runs on | Role |
+| --- | --- | --- | --- |
+| SPIRE server + TPM node attestor | `spiffe/` | VM1 | Private CA; attests the on-prem host by its TPM; signs SVIDs; publishes its public keys |
+| OIDC issuer | (deployed by Bicep) | Storage static website | The discovery document and key set Entra reads; no domain or certificate of your own |
+| SPIRE agent + agent workload | `spiffe/`, `claims-agent-spiffe/` | VM2: vTPM, no managed identity, no public IP | Gets a JWT-SVID, exchanges it at Entra for an agent identity token, calls the Claims API |
+| Secretless blueprint | `Configure/Configure-SpiffeEntra.ps1` | Entra | Dedicated blueprint whose only credential is a federated credential for one SPIFFE ID |
+
 ### How the two differ
 
 | | Fully local mock | Cloud-hosted mock |
@@ -84,7 +103,7 @@ stay local; tool calls go out to Azure. Web UI tab: *Local LLM & Gateway MCP*. D
 | Node.js | 22 or later (LTS) | Claims API, MCP servers, PDP, kill switch, fake LLM | `winget install OpenJS.NodeJS.LTS` | [nodejs.org](https://nodejs.org/en/download) |
 | PowerShell | 7.x | Test driver and the scripts in `Configure/` (they require 7.0, so Windows PowerShell 5.1 won't work) | `winget install Microsoft.PowerShell` | [Install PowerShell](https://learn.microsoft.com/powershell/scripting/install/installing-powershell) |
 | Microsoft Graph PowerShell SDK | current | Entra setup scripts (app registrations, agent identities, grants, groups) | `Install-Module Microsoft.Graph -Scope CurrentUser` (run in `pwsh`) | [Install the Graph SDK](https://learn.microsoft.com/powershell/microsoftgraph/installation) |
-| Azure CLI with Bicep | current | Only for the cloud-hosted mock (`Deploy-GatewayPoc.ps1`) | `winget install Microsoft.AzureCLI`, then `az bicep install` | [Install the Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) |
+| Azure CLI with Bicep | current | Only for the cloud-hosted mock (`Deploy-GatewayPoc.ps1`) and the on-prem lab (`Deploy-SpiffeLab.ps1`, which also uses the OpenSSH client that ships with Windows) | `winget install Microsoft.AzureCLI`, then `az bicep install` | [Install the Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) |
 
 Open a new PowerShell 7 (`pwsh`) window after installing, then check that everything is there:
 
@@ -142,7 +161,8 @@ Check the [prerequisites](#prerequisites) first.
    .\Tests\Invoke-ClaimsIdentityTests.ps1 -HostToken '<hostToken>' -AgentToken '<agentToken>'
    ```
 5. Optional: the [agent runtime loop](docs/agent-loop.md) (LLM + MCP server) and the
-   [gateway extension](docs/gateway.md) in Azure.
+   [gateway extension](docs/gateway.md) in Azure, and the
+   [on-prem workload lab](docs/spiffe-onprem.md) (SPIFFE/SPIRE + TPM, a blueprint with no secret).
 
 No tenant, app or object id is hard-coded: the scripts read them from your `appsettings.json` or
 take them as parameters, and the Node servers stop if theirs are missing.
@@ -162,6 +182,7 @@ take them as parameters, and the Node servers stop if theirs are missing.
 | [Agent runtime loop](docs/agent-loop.md) | LLM + MCP chat, the web UI, where governance plugs in |
 | [MCP server as an OAuth resource](docs/mcp-server.md) | Own registration, audience binding, no token passthrough, on-behalf-of |
 | [Local LLM & Gateway MCP](docs/gateway.md) | The Azure deployment: API Management, AuthZEN + Cedar PDP, kill switch |
+| [On-prem workload: SPIFFE/SPIRE + TPM](docs/spiffe-onprem.md) | A workload with no Azure identity: TPM node attestation, JWT-SVID, federated credential on a secretless blueprint |
 
 **Background and reference:**
 
@@ -171,3 +192,9 @@ take them as parameters, and the Node servers stop if theirs are missing.
 | [Proposal](docs/Proposal.md) | The design behind the gateway extension: per-call authorization and an agent kill switch |
 | [References](docs/references.md) | Microsoft Learn and MCP specification links |
 | [Emerging standards and layers](docs/emerging-standards.md) | The five governance layers, the standards and products for each, and standards status (November 2026) |
+
+## License
+
+[MIT](LICENSE). The software is provided as is, without warranty of any kind.
+`claims-agent-spiffe/proto/workload.proto` is copied unmodified from the SPIFFE project under
+Apache-2.0 (see the `NOTICE.md` and `LICENSE` next to it).
