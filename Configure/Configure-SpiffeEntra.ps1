@@ -16,6 +16,9 @@
           blueprint never needs a secret. Configure-Entra.ps1 uses the blueprint's secret instead.
       [5] Claims.Analyze.All on the Claims API for that agent. Not Claims.Archive.All.
       [6] Posture report; with -WriteConfig, writes claims-agent-spiffe/config.json (ids only).
+      [7] With -RegisterPdp: registers the blueprint and agent in the gateway PDP's entity registry
+          (table PdpEntities) with an autonomous limit, so the hosted Claims API's PDP lets the agent
+          analyze (policy agent-direct-analyze). Needs GatewayMcp:* from Deploy-GatewayPoc.ps1.
 
     Why a blueprint of its own: a federated credential authenticates the BLUEPRINT, and a blueprint
     can act as any of its agent identities. On the shared POC blueprint the on-prem workload could
@@ -26,7 +29,7 @@
     assign application permissions (for example Cloud Application Administrator).
 
 .EXAMPLE
-    .\Configure\Configure-SpiffeEntra.ps1 -WriteConfig
+    .\Configure\Configure-SpiffeEntra.ps1 -WriteConfig -RegisterPdp
 #>
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact = "High")]
 param(
@@ -43,6 +46,9 @@ param(
     [switch] $Force,
     # Write the ids into claims-agent-spiffe/config.json.
     [switch] $WriteConfig,
+    # Register the blueprint and agent in the gateway PDP (hosted Claims API), with this autonomous limit.
+    [switch] $RegisterPdp,
+    [int]    $AutonomousLimit = 2000,
     # Delete the agent identity, the federated credential and the blueprint.
     [switch] $Remove
 )
@@ -60,13 +66,15 @@ $ficName   = "spire-claims-onprem"
 . (Join-Path $PSScriptRoot "GatewayConfigFiles.ps1")
 
 $TenantId       = Resolve-Setting $TenantId       "TenantId"       $appsPath "HostApplication:TenantId", "AgentBlueprint:TenantId"
-# Token validation (the mock Claims API) and tenant comparisons need the GUID, not a domain name.
+# Tenant comparisons need the GUID, not a domain name.
 $TenantId       = Resolve-TenantGuid $TenantId
 $ClaimsApiAppId = Resolve-Setting $ClaimsApiAppId "ClaimsApiAppId" $appsPath "DownstreamApis:ClaimsApiAsAgent:Scopes:0"
 $lab = if (Test-Path $labPath) { Get-Content $labPath -Raw | ConvertFrom-Json -AsHashtable } else { @{} }
 if (-not $Issuer)       { $Issuer = $lab["issuerUrl"] }
 if (-not $SpiffeId)     { $SpiffeId = $lab["spiffeId"] }
 if (-not $ClaimsApiUrl) { $ClaimsApiUrl = $lab["claimsApiUrl"] }
+# The hosted Claims API (claims-api-azure), from Deploy-GatewayPoc.ps1.
+if (-not $ClaimsApiUrl) { $ClaimsApiUrl = try { Resolve-Setting "" "ClaimsApiUrl" $appsPath "GatewayMcp:ClaimsApiUrl" } catch { "" } }
 
 # Microsoft Graph with the Azure CLI's signed-in user. Bodies go through a temp file (no shell quoting).
 function Invoke-Graph([string] $Method, [string] $Uri, $Body) {
@@ -108,6 +116,12 @@ if ($Remove) {
     if ($PSCmdlet.ShouldProcess("$AgentName and $BlueprintName", "Delete from Entra")) {
         if ($agent) { Invoke-Graph DELETE "$graph/servicePrincipals/$($agent.id)" | Out-Null; Write-Host "deleted agent identity $AgentName" }
         if ($blueprint) { Invoke-Graph DELETE "$graph/applications/$($blueprint.id)" | Out-Null; Write-Host "deleted blueprint $BlueprintName (with its federated credential and principal)" }
+        $table = Get-PdpTable $appsPath
+        if ($table) {
+            if ($agent) { Remove-PdpEntity $table "agent" ($agent.id.ToLower()) }
+            if ($blueprint) { Remove-PdpEntity $table "blueprint" ($blueprint.appId.ToLower()) }
+            Write-Host "removed the PDP registry rows (if any)"
+        }
         Remove-Item $workloadConfigPath -ErrorAction SilentlyContinue
         Write-Host "Deleted applications stay in 'Deleted applications' for 30 days." -ForegroundColor Yellow
     }
@@ -234,5 +248,27 @@ if ($WriteConfig) {
     if ($ClaimsApiUrl) { $values.CLAIMS_API_URL = $ClaimsApiUrl }
     Set-JsonConfig $workloadConfigPath $values
     Write-Host "`nWrote claims-agent-spiffe/config.json (ids only, git-ignored)." -ForegroundColor Green
-    Write-Host "Next: .\Configure\Deploy-SpiffeLab.ps1 -SkipInfra -SkipSetup -Run" -ForegroundColor Yellow
+}
+
+# ---------------------------------------------------------------------------
+# [7] PDP registry for the hosted Claims API
+# ---------------------------------------------------------------------------
+if ($RegisterPdp) {
+    Write-Host "`n[7] Gateway PDP registry" -ForegroundColor Cyan
+    $table = Get-PdpTable $appsPath
+    if (-not $table) { throw "GatewayMcp:StorageConnectionString is not set in appsettings.json: run Configure/Deploy-GatewayPoc.ps1 first." }
+    Set-PdpEntity $table "blueprint" $blueprint.appId.ToLower() @{ displayName = $BlueprintName }
+    Set-PdpEntity $table "agent" $agentClientId.ToLower() @{ displayName = $AgentName; blueprint = $blueprint.appId.ToLower(); autonomousLimit = $AutonomousLimit }
+    Write-Host "    blueprint and agent registered, autonomous limit $AutonomousLimit" -ForegroundColor Green
+    $gw = (Read-JsonWithComments $appsPath)["GatewayMcp"]
+    if ((Test-ConfiguredId $gw["PdpUrl"]) -and (Test-ConfiguredId $gw["InternalKey"])) {
+        try {
+            Invoke-RestMethod -Method Post -Uri "$($gw["PdpUrl"].TrimEnd('/'))/admin/reload" -Headers @{ "x-pdp-key" = $gw["InternalKey"] } | Out-Null
+            Write-Host "    PDP reloaded" -ForegroundColor Green
+        } catch { Write-Host "    PDP reload failed ($($_.Exception.Message)); it re-reads the registry within 30 seconds." -ForegroundColor Yellow }
+    }
+}
+
+if ($WriteConfig -or $RegisterPdp) {
+    Write-Host "Next: .\Configure\Deploy-SpiffeLab.ps1 -Run" -ForegroundColor Yellow
 }

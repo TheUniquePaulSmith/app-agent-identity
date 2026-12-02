@@ -5,12 +5,16 @@
 //   Storage account (Standard_LRS)   static website = the OIDC issuer Entra reads:
 //                                    /.well-known/openid-configuration and /keys
 //                                    (Microsoft DNS name and certificate; public keys only)
-//   VM1 "spire"   Ubuntu 24.04       SPIRE server (private, own CA) + mock Claims API.
+//   VM1 "spire"   Ubuntu 24.04       SPIRE server (private, own CA) and SSH jump host.
 //                                    Managed identity ONLY to publish the JWKS to storage.
 //                                    Public IP for SSH from one address; nothing else inbound.
-//   VM2 "onprem"  Ubuntu 24.04       The "on-prem" host: Trusted Launch vTPM, NO managed
-//                                    identity, NO public IP. SPIRE agent + agent workload.
-//   NAT gateway                      VM2's only way out (an on-prem host behind NAT).
+//   VM "ca"       Ubuntu 24.04       Internal DevID CA: issues TPM-bound LDevID certificates
+//                                    to the on-prem hosts after checking their TPM. No public
+//                                    IP, no identity; SSH only from VM1.
+//   VMs "onpremN" Ubuntu 24.04       The "on-prem" hosts (onpremCount of them): Trusted Launch
+//                                    vTPM, NO managed identity, NO public IP. SPIRE agent +
+//                                    agent workload, which calls the hosted Claims API.
+//   NAT gateway                      The on-prem hosts' and the CA's only way out.
 //
 // Deploy with Configure/Deploy-SpiffeLab.ps1 (this template, then the VM setup scripts in
 // spiffe/setup, then Configure-SpiffeEntra.ps1 for the blueprint and federated credential).
@@ -38,14 +42,21 @@ param allowSshFrom string
 @description('VM size; must support Generation 2 and Trusted Launch.')
 param vmSize string = 'Standard_B2s'
 
+@description('Number of on-prem hosts. They all get the same DevID role, so the same workload identity.')
+@minValue(1)
+@maxValue(8)
+param onpremCount int = 2
+
 // ---------------------------------------------------------------------------
 // Names and addresses
 // ---------------------------------------------------------------------------
 var storageName = '${namePrefix}oidc${take(uniqueString(resourceGroup().id), 6)}'
 var spireVmName = '${namePrefix}-spire'
-var onpremVmName = '${namePrefix}-onprem'
+var caVmName = '${namePrefix}-ca'
 var spireIp = '10.60.0.4'
-var onpremIp = '10.60.0.36'
+var onpremSubnet = '10.60.0.32/27'
+var onpremIps = [for i in range(0, onpremCount): '10.60.0.${36 + i}']
+var caIp = '10.60.0.68'
 
 // Built-in role: Storage Blob Data Contributor
 var roleBlobDataContributor = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
@@ -123,19 +134,16 @@ resource spireNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
         }
       }
       {
-        name: 'spire-and-claims-api-from-onprem'
+        name: 'spire-from-onprem'
         properties: {
           priority: 120
           direction: 'Inbound'
           access: 'Allow'
           protocol: 'Tcp'
-          sourceAddressPrefix: '${onpremIp}/32'
+          sourceAddressPrefix: onpremSubnet
           sourcePortRange: '*'
           destinationAddressPrefix: spireIp
-          destinationPortRanges: [
-            '8081' // SPIRE server (node attestation, SVID signing)
-            '5001' // mock Claims API
-          ]
+          destinationPortRange: '8081' // SPIRE server (node attestation, SVID signing)
         }
       }
       {
@@ -170,7 +178,45 @@ resource onpremNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
           protocol: 'Tcp'
           sourceAddressPrefix: '${spireIp}/32'
           sourcePortRange: '*'
-          destinationAddressPrefix: onpremIp
+          destinationAddressPrefix: onpremSubnet
+          destinationPortRange: '22'
+        }
+      }
+      {
+        name: 'deny-all-other-inbound'
+        properties: {
+          priority: 4000
+          direction: 'Inbound'
+          access: 'Deny'
+          protocol: '*'
+          sourceAddressPrefix: '*'
+          sourcePortRange: '*'
+          destinationAddressPrefix: '*'
+          destinationPortRange: '*'
+        }
+      }
+    ]
+  }
+}
+
+// The CA accepts nothing but SSH from the jump host. Provisioning is relayed by the operator
+// (Deploy-SpiffeLab.ps1), so the on-prem hosts never talk to the CA directly.
+resource caNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
+  name: '${namePrefix}-ca-nsg'
+  location: location
+  tags: tags
+  properties: {
+    securityRules: [
+      {
+        name: 'ssh-from-spire-jump-host'
+        properties: {
+          priority: 100
+          direction: 'Inbound'
+          access: 'Allow'
+          protocol: 'Tcp'
+          sourceAddressPrefix: '${spireIp}/32'
+          sourcePortRange: '*'
+          destinationAddressPrefix: caIp
           destinationPortRange: '22'
         }
       }
@@ -243,13 +289,26 @@ resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
       {
         name: 'snet-onprem'
         properties: {
-          addressPrefix: '10.60.0.32/27'
+          addressPrefix: onpremSubnet
           defaultOutboundAccess: false
           networkSecurityGroup: {
             id: onpremNsg.id
           }
           natGateway: {
             id: nat.id
+          }
+        }
+      }
+      {
+        name: 'snet-ca'
+        properties: {
+          addressPrefix: '10.60.0.64/27'
+          defaultOutboundAccess: false
+          networkSecurityGroup: {
+            id: caNsg.id
+          }
+          natGateway: {
+            id: nat.id // apt packages only
           }
         }
       }
@@ -292,9 +351,9 @@ resource spireNic 'Microsoft.Network/networkInterfaces@2024-05-01' = {
   }
 }
 
-// No public IP: nothing on the internet can address the on-prem host.
-resource onpremNic 'Microsoft.Network/networkInterfaces@2024-05-01' = {
-  name: '${namePrefix}-onprem-nic'
+// No public IP: nothing on the internet can address the on-prem hosts.
+resource onpremNics 'Microsoft.Network/networkInterfaces@2024-05-01' = [for i in range(0, onpremCount): {
+  name: '${namePrefix}-onprem${i + 1}-nic'
   location: location
   tags: tags
   properties: {
@@ -306,7 +365,27 @@ resource onpremNic 'Microsoft.Network/networkInterfaces@2024-05-01' = {
             id: vnet.properties.subnets[1].id
           }
           privateIPAllocationMethod: 'Static'
-          privateIPAddress: onpremIp
+          privateIPAddress: onpremIps[i]
+        }
+      }
+    ]
+  }
+}]
+
+resource caNic 'Microsoft.Network/networkInterfaces@2024-05-01' = {
+  name: '${namePrefix}-ca-nic'
+  location: location
+  tags: tags
+  properties: {
+    ipConfigurations: [
+      {
+        name: 'ipconfig1'
+        properties: {
+          subnet: {
+            id: vnet.properties.subnets[2].id
+          }
+          privateIPAllocationMethod: 'Static'
+          privateIPAddress: caIp
         }
       }
     ]
@@ -353,10 +432,11 @@ resource spireVm 'Microsoft.Compute/virtualMachines@2024-07-01' = {
   }
 }
 
-// Deliberately NO identity block: this host stands in for a machine outside Azure, where a
-// managed identity cannot exist. Its only identity is what SPIRE attests through the TPM.
-resource onpremVm 'Microsoft.Compute/virtualMachines@2024-07-01' = {
-  name: onpremVmName
+// Deliberately NO identity block: these hosts stand in for machines outside Azure, where a
+// managed identity cannot exist. Their only identity is the TPM-bound DevID certificate the
+// internal CA issues and SPIRE attests.
+resource onpremVms 'Microsoft.Compute/virtualMachines@2024-07-01' = [for i in range(0, onpremCount): {
+  name: '${namePrefix}-onprem${i + 1}'
   location: location
   tags: tags
   properties: {
@@ -374,14 +454,48 @@ resource onpremVm 'Microsoft.Compute/virtualMachines@2024-07-01' = {
       }
     }
     osProfile: {
-      computerName: 'onprem'
+      computerName: 'onprem${i + 1}'
       adminUsername: adminUsername
       linuxConfiguration: linuxConfiguration
     }
     networkProfile: {
       networkInterfaces: [
         {
-          id: onpremNic.id
+          id: onpremNics[i].id
+        }
+      ]
+    }
+  }
+}]
+
+// The internal DevID CA. No identity and no public IP: its signing key is the root of host trust.
+resource caVm 'Microsoft.Compute/virtualMachines@2024-07-01' = {
+  name: caVmName
+  location: location
+  tags: tags
+  properties: {
+    hardwareProfile: {
+      vmSize: vmSize
+    }
+    securityProfile: trustedLaunch
+    storageProfile: {
+      imageReference: image
+      osDisk: {
+        createOption: 'FromImage'
+        managedDisk: {
+          storageAccountType: 'StandardSSD_LRS'
+        }
+      }
+    }
+    osProfile: {
+      computerName: 'devid-ca'
+      adminUsername: adminUsername
+      linuxConfiguration: linuxConfiguration
+    }
+    networkProfile: {
+      networkInterfaces: [
+        {
+          id: caNic.id
         }
       ]
     }
@@ -407,7 +521,9 @@ output storageAccountName string = storage.name
 output issuerUrl string = take(storage.properties.primaryEndpoints.web, length(storage.properties.primaryEndpoints.web) - 1)
 output spirePublicIp string = spirePublicIp.properties.ipAddress
 output spirePrivateIp string = spireIp
-output onpremPrivateIp string = onpremIp
+output onpremPrivateIps array = onpremIps
+output caPrivateIp string = caIp
 output spireVmName string = spireVm.name
-output onpremVmName string = onpremVm.name
+output onpremVmNames array = [for i in range(0, onpremCount): onpremVms[i].name]
+output caVmName string = caVm.name
 output adminUsername string = adminUsername

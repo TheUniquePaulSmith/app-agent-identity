@@ -29,20 +29,28 @@ The lab hard-wires both per node. That is the part that does not scale.
 - [7. Rollout order](#7-rollout-order)
 - [8. Hosts without a TPM](#8-hosts-without-a-tpm)
 - [9. Enterprise deployment model](#9-enterprise-deployment-model)
+- [10. Third-party SaaS AI that needs M365 data](#10-third-party-saas-ai-that-needs-m365-data)
 - [Summary: lab versus at scale](#summary-lab-versus-at-scale)
 
 ## What the lab does today
 
+The lab already follows the target design of this guide in miniature: Option B (TPM DevID), one node
+alias, registry as code, two hosts of one role ([On-prem workload](spiffe-onprem.md)).
+
 | Layer | Lab | Where |
 | --- | --- | --- |
-| Node trust | One file per host, named after its TPM endorsement key (EK) hash, copied into `/etc/spire/server/tpm-ek-hashes` by the deploy script | [enroll-node.sh](../spiffe/setup/enroll-node.sh) |
-| Workload entry | `parentID` is that one host's agent ID, `spiffe://<td>/spire/agent/tpm/<ek-hash>` | [enroll-node.sh](../spiffe/setup/enroll-node.sh) |
+| Node trust | A TPM-bound DevID per host, `OU=<role>`, issued by the lab CA VM after the TPM proofs; SPIRE's `tpm_devid` attestor | [devid-ca.sh](../spiffe/setup/devid-ca.sh), [devid-host.sh](../spiffe/setup/devid-host.sh) |
+| Grouping hosts | One node alias, `spiffe://<td>/nodes/claims-agent-hosts`, selecting on the DevID issuer and OU | [entries.json](../spiffe/registry/entries.json) |
+| Workload entry | One entry, parented on the alias, kept in Git and reconciled | [apply-registry.sh](../spiffe/setup/apply-registry.sh) |
 | Entra | One blueprint, one federated credential, exact match on issuer and SPIFFE ID | [Configure-SpiffeEntra.ps1](../Configure/Configure-SpiffeEntra.ps1) |
 | SPIRE server | One server, SQLite datastore, signing keys on local disk | [server.conf.tmpl](../spiffe/conf/server.conf.tmpl) |
 
+Before that, the lab was host-centric, the way most first SPIRE deployments start. The picture below
+is that starting point, and the reason to move away from it:
+
 ```mermaid
 flowchart LR
-    subgraph Today["Lab: everything is per host"]
+    subgraph Today["Host-centric: everything is per host"]
         direction LR
         H1["Host 1<br/>EK hash a1b2…"] --> A1["agent ID<br/>…/agent/tpm/a1b2…"]
         H2["Host 2<br/>EK hash c3d4…"] --> A2["agent ID<br/>…/agent/tpm/c3d4…"]
@@ -228,7 +236,7 @@ selectors:
 | `tpm_devid:subject:cn:<cn>` | subject common name | one host (rarely what you want) |
 | `tpm_devid:subject:oid:<OID>:<value>` | any string subject attribute, standard or custom OID | **role, site, environment**: the grouping you match on |
 | `tpm_devid:issuer:cn:<cn>` | issuing CA | "issued by our DevID CA" |
-| `tpm_devid:fingerprint:<sha1>` | each CA in the chain, not the leaf | pinning a specific issuing CA |
+| `tpm_devid:ca:fingerprint:<sha1>` | each CA in the chain, not the leaf | pinning a specific issuing CA |
 
 The fingerprint in the agent ID is the **leaf certificate's**, so the agent ID changes on every
 renewal. Never parent a workload entry on an agent ID; parent it on a node alias.
@@ -285,9 +293,13 @@ How to protect it:
 
 - `tpm2_create` writes key blobs with a two-byte length prefix. The SPIRE agent wants raw
   `TPMT_PUBLIC` / `TPMT_PRIVATE`, so strip the prefix.
-- `tpm_devid` needs TPM 2.0 and an EK **certificate**, not just an EK. Check the platform has one
-  before designing around it. An Azure Trusted Launch vTPM's chain is published as *Azure Virtual
-  TPM Root Certificate Authority 2023* in the Trusted Launch FAQ.
+- `tpm_devid` needs TPM 2.0 and an EK **certificate** in NV index `0x01c00002`, not just an EK.
+  Check the platform has one before designing around it. **An Azure Trusted Launch vTPM does not.**
+  It has an Azure-issued *attestation key* certificate instead (NV `0x01C101D0`, for the persistent
+  AK `0x81000003`), chaining to *Azure Virtual TPM Root Certificate Authority 2023*. The lab bridges
+  the gap with its own EK CA: after checking Azure's AK certificate and binding the AK to the EK by
+  credential activation, it issues an EK certificate and the host writes it to `0x01c00002`
+  ([lab](spiffe-onprem.md)). On hardware with a manufacturer EK certificate, that step disappears.
 - The agent creates a temporary RSA attestation key, whatever the DevID key type.
 
 ### Integrity is a separate decision
@@ -390,7 +402,7 @@ flowchart LR
 
 | Rule | Why |
 | --- | --- |
-| One blueprint per workload type, one federated credential per blueprint | The credential authenticates the **blueprint**, and a blueprint may act as any of its agent identities ([10D, the trust gap](spiffe-onprem.md#10d-the-mapping-and-the-trust-gap)). A shared blueprint lets every workload type become every agent. |
+| One blueprint per workload type, one federated credential per blueprint | The credential authenticates the **blueprint**, and a blueprint may act as any of its agent identities ([10D, the trust gap](spiffe-onprem.md#10e-the-mapping-and-the-trust-gap)). A shared blueprint lets every workload type become every agent. |
 | The SPIFFE ID names the workload type, never the host | Keeps the Entra identity count proportional to workload types, and keeps you under the 20-credential cap. |
 | Host-level detail stays in SPIRE | Which host made a call is answered by SPIRE's logs ([section 6](#6-audit-across-both-systems)), not by Entra. |
 | Every blueprint has an owner and a sponsor, and an access review | Orphaned NHIs are found in Entra reviews, not in SPIRE. |
@@ -700,15 +712,106 @@ flowchart TB
 8. **Build or buy.** Open-source SPIRE as above, or a commercially supported SPIRE distribution if
    you would rather not run the control plane yourselves.
 
+## 10. Third-party SaaS AI that needs M365 data
+
+SPIFFE proves which workload is running, and only the party that runs the workload can attest it.
+A SaaS vendor's agents run in the vendor's cloud, on the vendor's SPIRE (if any), so your SPIRE
+cannot attest them. The design question becomes: **which side holds the Entra credential, and which
+trust domain does Entra federate with?** There are three workable patterns.
+
+```mermaid
+flowchart LR
+    subgraph P1["1. Vendor-owned app"]
+        direction LR
+        V1["Vendor workload<br/>(vendor SPIRE, optional)"] --> VA["Vendor multi-tenant app<br/>vendor's federated credential"]
+        VA -- "token from YOUR tenant<br/>after admin consent" --> G1["Microsoft Graph"]
+    end
+    subgraph P2["2. Your blueprint, vendor's issuer"]
+        direction LR
+        V2["Vendor workload<br/>SVID sub = .../tenants/&lt;you&gt;/agent-x"] --> FIC["YOUR blueprint for this vendor<br/>federated credential: vendor issuer"]
+        FIC --> AI["YOUR agent identity<br/>scoped Graph permissions"]
+        AI --> G2["Microsoft Graph"]
+    end
+    subgraph P3["3. Broker you run"]
+        direction LR
+        V3["Vendor SaaS"] -- "request, no M365 token" --> C["Your connector<br/>attested by YOUR SPIRE"]
+        C --> PDP["Your Cedar PDP"]
+        C -- "token via your blueprint" --> G3["Microsoft Graph"]
+    end
+```
+
+### Pattern 1: the vendor owns the identity (the usual case)
+
+The vendor registers a multi-tenant app or agent blueprint in its own tenant. Its workloads may
+authenticate to it with their own SPIFFE federation, secretless, but that is invisible to you. You
+grant admin consent, and the vendor requests tokens from your tenant.
+
+- **You see:** a service principal or agent identity with Graph permissions. Never an SVID.
+- **You control:** consent and scope (`Sites.Selected` instead of `Sites.Read.All`, Exchange RBAC for
+  Applications to limit mailboxes), sign-in logs, disabling the service principal.
+- **You cannot control:** how the vendor attests its workloads. You trust its operations as a whole.
+
+### Pattern 2: your blueprint, federated to the vendor's trust domain
+
+The lab's model with someone else's SPIRE. You create **a dedicated blueprint per vendor** in your
+tenant and add a federated credential whose `issuer` is the vendor's public OIDC discovery URL for its
+trust domain and whose `subject` is a SPIFFE ID scoped to your tenant, for example
+`spiffe://vendor.example/tenants/<your-tenant>/claims-agent`. The vendor's SVID becomes your agent
+identity's credential.
+
+- **Gains:** no secret in either direction; the agent identity, its permissions and its sponsor live
+  in your tenant; deleting the federated credential revokes the vendor at once.
+- **Requirements:**
+  - One blueprint per vendor: the credential authenticates the blueprint, and a blueprint can act as
+    any of its agent identities ([the trust gap](spiffe-onprem.md#10e-the-mapping-and-the-trust-gap)).
+  - A tenant-specific `subject`. Otherwise another customer of the same vendor could present an SVID
+    that matches your credential.
+  - The vendor's signing key is now your credential: whoever controls its `/keys` endpoint can mint
+    tokens your tenant accepts. Put key custody, rotation and incident notice in the contract.
+  - Both sides must support it: few SaaS vendors expose a per-customer SPIFFE issuer today, and agent
+    identities cannot use every Graph permission. Check both before committing to it.
+
+### Pattern 3: a broker you run (the strongest control)
+
+The SaaS never holds M365 access. It calls a connector or gateway that you run, on-prem or in your
+Azure, attested by your SPIRE exactly like the lab's on-prem hosts. The connector gets the M365
+token through your own blueprint, and uses on-behalf-of when a user is involved.
+
+- **Gains:** your Cedar PDP decides every call (Graph never consults your PDP, so this is the only
+  place for per-call policy, kill switches and limits); per-call audit; data minimization, so you can
+  filter what goes back to the SaaS.
+- **Costs:** you run and scale the connector, and the SaaS must support a bring-your-own-connector or
+  custom-action model.
+
+### Across all three
+
+- **User context:** SPIFFE proves the workload, never the user. A SaaS acting for a user still needs
+  delegated consent and on-behalf-of (or agent-user) flows, and Conditional Access then applies to the
+  user.
+- **Conditional Access for workload identities** covers service principals of apps registered in your
+  own tenant, not third-party multi-tenant apps. That favors patterns 2 and 3. Check Microsoft's
+  current documentation for scope and licensing.
+- **Least privilege lives in M365, not SPIFFE:** SPIFFE narrows *who* can obtain a token; Graph
+  permission scoping narrows *what* the token can do.
+
+| | Pattern 1: vendor app | Pattern 2: your blueprint, vendor issuer | Pattern 3: your broker |
+| --- | --- | --- | --- |
+| Who owns the Entra identity | vendor | you | you |
+| Secrets | vendor's choice | none | none |
+| Per-call policy (your PDP) | no | no | yes |
+| Revocation | disable the service principal | delete the federated credential | stop the connector, or kill switch |
+| Effort for you | low | medium | high |
+| Fits | commodity SaaS, with tight scoping | vendors that support issuer federation | sensitive data: mail, HR, legal |
+
 ## Summary: lab versus at scale
 
 | Concern | Lab | At scale |
 | --- | --- | --- |
-| Which hosts are trusted | EK hash file written by the deploy script | Generated from inventory (Option A), or a DevID CA (Option B) |
-| Grouping hosts | none | Node aliases |
-| Workload entries | one per host | one per workload type, kept in Git |
+| Which hosts are trusted | TPM DevID from a single-tier lab CA, role chosen by the operator | Generated from inventory (Option A), or a DevID CA fed by the CMDB, key in an HSM (Option B) |
+| Grouping hosts | one node alias | node aliases per role and site |
+| Workload entries | one, parented on the alias, kept in Git | one per workload type, kept in Git, applied by a pipeline |
 | Entra objects | one blueprint, one credential | one blueprint and one credential **per workload type**, created by the same pipeline |
-| Host removal | `enroll-node.sh unenroll` | reconciler: remove, evict, ban |
+| Host removal | `Deploy-SpiffeLab.ps1 -RevokeHost`: delete the DevID, `agent ban` | reconciler: revoke, evict, ban |
 | SPIRE server | single, SQLite, keys on disk | HA, PostgreSQL, Key Vault, nested per site |
 | Audit | read each log by hand | SPIRE and Entra logs joined in one workspace |
 | Boot integrity | not checked | separate measured-boot gate, if required |

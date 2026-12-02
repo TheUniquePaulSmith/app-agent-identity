@@ -1,30 +1,28 @@
 #!/bin/bash
-# VM1: SPIRE server (private, its own CA), TPM node attestor, JWKS publisher, mock Claims API.
+# VM1: SPIRE server (private, its own CA), DevID node attestor, JWKS publisher.
 # Run by Configure/Deploy-SpiffeLab.ps1 as: sudo bash /opt/lab/spiffe/setup/setup-spire-server.sh
+# Needs /opt/lab/devid-ca.pem and /opt/lab/ek-ca.pem: the CA VM's public certificates (setup-ca.sh),
+# which the deploy script copies here first.
 # shellcheck disable=SC1091
 . "$(dirname "$0")/lib.sh"
 
+for f in devid-ca.pem ek-ca.pem; do [ -s "$LAB/$f" ] || { echo "missing $LAB/$f (run setup-ca.sh on the CA VM first)"; exit 1; }; done
+
 install_spire
-install_tpm_binary "$TPM_SERVER_TGZ" "$TPM_SERVER_SHA256" tpm_attestor_server
-install_node
-
+apt_install jq
 ensure_system_user spire
-ensure_system_user svc-claims-api
 
-# The TPM allowlist: one empty file per enrolled endorsement key hash (see enroll-node.sh).
-install -d -m 0750 -o root -g spire /etc/spire/server /etc/spire/server/tpm-ek-hashes
-
-TPM_SERVER_PLUGIN_SHA256=$(sha256sum /opt/spire/plugins/tpm_attestor_server | cut -d' ' -f1)
+install -d -m 0750 -o root -g spire /etc/spire/server
+# The two CAs this server trusts for node attestation: public certificates only.
+install -m 0644 "$LAB/devid-ca.pem" /etc/spire/server/devid-ca.pem
+install -m 0644 "$LAB/ek-ca.pem" /etc/spire/server/ek-ca.pem
 render_template "$LAB/spiffe/conf/server.conf.tmpl" /etc/spire/server/server.conf
 chown root:spire /etc/spire/server/server.conf; chmod 0640 /etc/spire/server/server.conf
 
-install_app claims-api /opt/claims-api
-
 install_unit spire-server.service
-install_unit claims-api.service
 systemctl daemon-reload
-systemctl enable spire-server claims-api >/dev/null 2>&1
-systemctl restart spire-server claims-api
+systemctl enable spire-server >/dev/null 2>&1
+systemctl restart spire-server
 
 SOCK=/run/spire/server/private/api.sock
 for _ in $(seq 1 30); do /opt/spire/bin/spire-server healthcheck -socketPath $SOCK >/dev/null 2>&1 && break; sleep 2; done

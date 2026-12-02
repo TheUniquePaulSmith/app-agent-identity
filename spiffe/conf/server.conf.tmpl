@@ -28,12 +28,16 @@ plugins {
     KeyManager "disk" {
         plugin_data { keys_path = "/var/lib/spire/server/keys.json" }
     }
-    # Node attestation rooted in the node's TPM: credential activation against the endorsement key (EK).
-    # A node is trusted only if a file named after its EK public key hash exists in hash_path.
-    NodeAttestor "tpm" {
-        plugin_cmd      = "/opt/spire/plugins/tpm_attestor_server"
-        plugin_checksum = "@@TPM_SERVER_PLUGIN_SHA256@@"
-        plugin_data { hash_path = "/etc/spire/server/tpm-ek-hashes" }
+    # Node attestation by a TPM-bound DevID certificate (SPIRE's built-in tpm_devid). A node is trusted
+    # when its DevID certificate chains to the internal DevID CA, it proves the key, and proves the key
+    # lives in a TPM whose EK certificate chains to the EK CA. No per-host list: provisioning decides.
+    # Which workloads a node may run is decided by its certificate's role (OU), through node aliases
+    # (spiffe/registry/entries.json), not by its identity.
+    NodeAttestor "tpm_devid" {
+        plugin_data {
+            devid_ca_path       = "/etc/spire/server/devid-ca.pem"
+            endorsement_ca_path = "/etc/spire/server/ek-ca.pem"
+        }
     }
     # Publishes the public signing keys (JWKS) to the storage static website Entra reads.
     # No credential in this file: the plugin uses the VM's managed identity.

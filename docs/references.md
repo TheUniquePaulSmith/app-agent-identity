@@ -31,5 +31,7 @@ On-prem workload lab ([SPIFFE/SPIRE + TPM](spiffe-onprem.md)):
 - Trusted Launch (Secure Boot, vTPM): https://learn.microsoft.com/azure/virtual-machines/trusted-launch
 - SPIFFE and SPIRE documentation: https://spiffe.io/docs/latest/
 - SPIRE `azure_blob` bundle publisher: https://github.com/spiffe/spire/blob/v1.16.0/doc/plugin_server_bundlepublisher_azure_blob.md
-- SPIRE TPM node attestor plugin: https://github.com/spiffe/spire-tpm-plugin
+- SPIRE `tpm_devid` node attestor (server): https://github.com/spiffe/spire/blob/main/doc/plugin_server_nodeattestor_tpm_devid.md
+- SPIRE `tpm_devid` node attestor (agent): https://github.com/spiffe/spire/blob/main/doc/plugin_agent_nodeattestor_tpm_devid.md
+- Azure Trusted Launch vTPM attestation key certificate and root CA: https://learn.microsoft.com/azure/virtual-machines/trusted-launch-faq
 - A. Staykov, "Your SPIFFE workload can authenticate as an Entra Agent ID, but mind the trust gap": https://dev.to/astaykov/your-spiffe-workload-can-authenticate-as-an-entra-agent-id-but-mind-the-trust-gap-3969

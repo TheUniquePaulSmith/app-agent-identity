@@ -255,4 +255,4 @@ credential.
 
 Why a blueprint of its own, and not a federated credential on the blueprint from 4C: the credential
 authenticates the blueprint, and a blueprint can act as any of its agent identities. See
-[the trust gap](spiffe-onprem.md#10d-the-mapping-and-the-trust-gap).
+[the trust gap](spiffe-onprem.md#10e-the-mapping-and-the-trust-gap).

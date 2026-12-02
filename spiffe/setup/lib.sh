@@ -2,8 +2,8 @@
 # Shared helpers for the SPIFFE lab setup scripts. Sourced, not run.
 # Expects the staged files under /opt/lab (put there by Configure/Deploy-SpiffeLab.ps1):
 #   /opt/lab/spiffe/            this directory tree
-#   /opt/lab/lab.env            TRUST_DOMAIN, ISSUER_URL, STORAGE_ACCOUNT, SPIRE_SERVER_IP,
-#                               TENANT_ID, CLAIMS_API_APP_ID (ids only, nothing secret)
+#   /opt/lab/lab.env            TRUST_DOMAIN, ISSUER_URL, STORAGE_ACCOUNT, SPIRE_SERVER_IP
+#                               (names only, nothing secret)
 set -euo pipefail
 
 LAB=/opt/lab
@@ -30,10 +30,7 @@ render_template() {
         -e "s|@@ISSUER_URL@@|${ISSUER_URL}|g" \
         -e "s|@@STORAGE_ACCOUNT@@|${STORAGE_ACCOUNT}|g" \
         -e "s|@@SPIRE_SERVER_IP@@|${SPIRE_SERVER_IP}|g" \
-        -e "s|@@TENANT_ID@@|${TENANT_ID}|g" \
-        -e "s|@@CLAIMS_API_APP_ID@@|${CLAIMS_API_APP_ID}|g" \
-        -e "s|@@TPM_SERVER_PLUGIN_SHA256@@|${TPM_SERVER_PLUGIN_SHA256:-}|g" \
-        -e "s|@@TPM_AGENT_PLUGIN_SHA256@@|${TPM_AGENT_PLUGIN_SHA256:-}|g" \
+        -e "s|@@NODE_PATH@@|/opt/node-${NODE_VERSION}-linux-x64/bin/node|g" \
         "$1")
     if echo "$out" | grep -q '@@[A-Z0-9_]*@@'; then echo "unresolved token in $1"; exit 1; fi
     mkdir -p "$(dirname "$2")"
@@ -42,17 +39,17 @@ render_template() {
 
 install_spire() {
     fetch_verified "$SPIRE_URL" "$SPIRE_SHA256" "$LAB/dl/spire.tar.gz"
-    mkdir -p /opt/spire/bin /opt/spire/plugins
+    mkdir -p /opt/spire/bin
     tar xzf "$LAB/dl/spire.tar.gz" -C "$LAB/dl"
     install -m 0755 "$LAB/dl/spire-$SPIRE_VERSION/bin/spire-server" "$LAB/dl/spire-$SPIRE_VERSION/bin/spire-agent" /opt/spire/bin/
 }
 
-# install_tpm_binary <tarball name> <sha256> <binary name>
-install_tpm_binary() {
-    fetch_verified "$TPM_PLUGIN_BASE/$1" "$2" "$LAB/dl/$1"
-    mkdir -p "$LAB/dl/tpm" /opt/spire/plugins
-    tar xzf "$LAB/dl/$1" -C "$LAB/dl/tpm"
-    install -m 0755 "$LAB/dl/tpm/$3" "/opt/spire/plugins/$3"
+# apt_install <package>...: install what is missing (Ubuntu archive packages only).
+apt_install() {
+    local missing=() p
+    for p in "$@"; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
+    [ ${#missing[@]} -eq 0 ] && return 0
+    apt-get -qq update && DEBIAN_FRONTEND=noninteractive apt-get -qq install -y "${missing[@]}" >/dev/null
 }
 
 install_node() {

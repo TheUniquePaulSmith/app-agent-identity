@@ -1,4 +1,4 @@
-# SPIRE agent (VM2, the "on-prem" host). Rendered by spiffe/setup/setup-onprem-host.sh.
+# SPIRE agent (each on-prem host). Rendered by spiffe/setup/setup-onprem-host.sh.
 agent {
     data_dir          = "/var/lib/spire/agent"
     log_level         = "INFO"
@@ -11,10 +11,14 @@ agent {
 }
 
 plugins {
-    NodeAttestor "tpm" {
-        plugin_cmd      = "/opt/spire/plugins/tpm_attestor_agent"
-        plugin_checksum = "@@TPM_AGENT_PLUGIN_SHA256@@"
-        plugin_data {}
+    # The DevID certificate and TPM key blobs installed by spiffe/setup/devid-host.sh. The private
+    # blob is only usable inside this TPM; copying it to another machine gains nothing.
+    NodeAttestor "tpm_devid" {
+        plugin_data {
+            devid_cert_path = "/etc/spire/agent/devid/devid.crt.pem"
+            devid_priv_path = "/etc/spire/agent/devid/devid.priv.blob"
+            devid_pub_path  = "/etc/spire/agent/devid/devid.pub.blob"
+        }
     }
     # Nothing on disk: every agent start has to prove the TPM again.
     KeyManager "memory" { plugin_data {} }

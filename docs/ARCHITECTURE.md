@@ -614,35 +614,38 @@ with the one credential it owns.
 ## 9. On-prem workload: SPIFFE/SPIRE + TPM
 
 The optional lab in [On-prem workload](spiffe-onprem.md). The blueprint here has no secret: its only
-credential is a federated credential that trusts one SPIFFE ID. VM2 stands in for a machine outside
-Azure (no managed identity, no public IP); its identity starts at the TPM.
+credential is a federated credential that trusts one SPIFFE ID. Two on-prem hosts stand in for
+machines outside Azure (no managed identity, no public IP). Each holds a TPM-bound DevID certificate
+from the lab CA VM; the workload's identity hangs off the node alias of their role, so both run the
+same SPIFFE ID. The diagram shows one host.
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant T as vTPM (VM2)
-    participant G as SPIRE agent (VM2, root)
+    participant T as vTPM (onprem host)
+    participant G as SPIRE agent (onprem host, root)
     participant W as Workload claims-agent-spiffe<br/>uid svc-claims-agent
     participant S as SPIRE server (VM1)
     participant O as Storage static website<br/>issuer: discovery document + keys
     participant E as Entra token service
-    participant A as Claims API (VM1 :5001)
+    participant A as hosted Claims API<br/>+ Cedar PDP
 
     Note over S,O: SPIRE publishes its public keys (managed identity of VM1, write only)
     S->>O: PUT keys (JWKS) whenever the bundle changes
 
-    Note over G,S: Node attestation, at every agent start
-    G->>S: endorsement key (EK) + attestation key parameters
-    S->>S: EK hash on the allowlist?
-    S-->>G: credential activation challenge
-    G->>T: ActivateCredential
-    T-->>G: secret
-    G->>S: secret
-    S-->>G: agent SVID .../spire/agent/tpm/{ek-hash}
+    Note over G,S: Node attestation (tpm_devid), at every agent start
+    G->>S: DevID certificate + EK certificate + attestation key
+    S->>S: DevID chains to POC DevID CA? EK cert to the EK CA?
+    S-->>G: nonce + credential activation challenge
+    G->>T: sign nonce with the DevID key, ActivateCredential
+    T-->>G: signature, secret
+    G->>S: signature, secret
+    S->>S: selectors tpm_devid:subject:oid:2.5.4.11:claims-agent-hosts ...<br/>match node alias /nodes/claims-agent-hosts
+    S-->>G: agent SVID .../spire/agent/tpm_devid/{cert sha1}
 
     Note over W,G: Workload attestation, at every fetch
     W->>G: FetchJWTSVID(aud api://AzureADTokenExchange) over the Unix socket
-    G->>G: caller pid: uid, executable path, systemd unit match the entry?
+    G->>G: caller pid: user, executable path, systemd unit match the entry<br/>(parent: the node alias)?
     G->>S: sign JWT-SVID for .../agents/claims-onprem
     S-->>G: JWT-SVID (RS256, 5 minutes)
     G-->>W: JWT-SVID iss = issuer, sub = SPIFFE ID
@@ -655,10 +658,11 @@ sequenceDiagram
     W->>E: client_id = agent identity, client_assertion = T1,<br/>scope = Claims API .default
     E-->>W: access token azp = agent identity,<br/>roles = [Claims.Analyze.All], xms_par_app_azp = on-prem blueprint
     W->>A: POST /claims/analyze
+    A->>A: PDP: registered agent, Claims.Analyze.All, within autonomous limit
     A-->>W: 200 (agent identity, app-only)
     rect rgb(255, 243, 230)
         W->>A: POST /claims/archive
-        A-->>W: 403 needs Claims.Archive or Claims.Archive.All
+        A-->>W: 403 no policy permits an agent to archive
     end
 ```
 
@@ -666,7 +670,8 @@ What each party trusts:
 
 | Party | Trusts | Because |
 | --- | --- | --- |
-| SPIRE server | the on-prem host | its TPM answered a challenge only the enrolled endorsement key can answer |
-| SPIRE agent | the workload process | the kernel reports its uid, executable and systemd unit, and they match the registration entry |
+| Lab CA | the on-prem host, once | Azure's AK certificate chains to the vTPM root, credential activation ties the EK to that AK, and the AK certified the DevID key as TPM-resident |
+| SPIRE server | the on-prem host, at every start | its DevID chains to the lab CA and its TPM proved it holds the DevID key; the DevID's OU puts it in the node alias |
+| SPIRE agent | the workload process | the kernel reports its user, executable and systemd unit, and they match the workload entry |
 | Entra | the JWT-SVID | it is signed by a key published at the issuer URL, and `iss`, `sub`, `aud` match the federated credential exactly |
-| Claims API | the access token | it is an ordinary Entra token for an agent identity; SPIFFE is invisible to it |
+| Claims API + PDP | the access token | it is an ordinary Entra token for an agent identity; SPIFFE is invisible to it. The PDP still applies registration, kill switch and limits |

@@ -7,7 +7,9 @@
 (() => {
   const el = (id) => document.getElementById(id);
   const esc = (value) => escapeHtml(String(value ?? ""));
-  const buttons = ["spf-run", "spf-run-other", "spf-negative", "spf-server", "spf-issuer"].map(el);
+  const buttons = ["spf-run", "spf-run-other", "spf-negative", "spf-server", "spf-issuer", "spf-host-pick"].map(el);
+  const hostNumber = () => el("spf-host-pick").value || "1";
+  const hostName = () => el("spf-host-pick").selectedOptions[0]?.textContent || "the on-prem host";
   let info = null;
 
   const setStatus = (text) => { el("spf-status").textContent = text; };
@@ -119,7 +121,10 @@
   function renderRun(data) {
     const host = data.host || {};
     el("spf-host").textContent = host.hostname || "—";
-    el("spf-ek").textContent = host.tpmEndorsementKeyHash || "—";
+    const devId = host.devId || {};
+    el("spf-devid-subject").textContent = devId.subject || "—";
+    el("spf-devid-issuer").textContent = devId.issuer ? `${devId.issuer} · ${devId.expires || "?"}` : "—";
+    el("spf-devid-sha1").textContent = devId.sha1 || "—";
     el("spf-agent-health").textContent = host.spireAgent || "—";
     el("spf-uid").textContent = host.workloadUid || "—";
     el("spf-binary").textContent = host.workloadBinary || "—";
@@ -148,11 +153,11 @@
   }
 
   el("spf-run").addEventListener("click", async () => {
-    const data = await callLab("POST", "/api/spiffe/run", "Running the workload on the on-prem host");
+    const data = await callLab("POST", `/api/spiffe/run?host=${hostNumber()}`, `Running the workload on ${hostName()}`);
     if (data) renderRun(data);
   });
   el("spf-run-other").addEventListener("click", async () => {
-    const data = await callLab("POST", "/api/spiffe/run-other", "Running the workload with another blueprint's agent identity");
+    const data = await callLab("POST", `/api/spiffe/run-other?host=${hostNumber()}`, `Running the workload on ${hostName()} with another blueprint's agent identity`);
     if (data) renderRun(data);
   });
 
@@ -160,9 +165,9 @@
   // Negative tests, SPIRE server state, issuer
   // ---------------------------------------------------------------------------
   el("spf-negative").addEventListener("click", async () => {
-    const data = await callLab("POST", "/api/spiffe/negative", "Running the negative tests on the on-prem host");
+    const data = await callLab("POST", `/api/spiffe/negative?host=${hostNumber()}`, `Running the negative tests on ${hostName()}`);
     if (!data) return;
-    showExtra("Negative tests on the on-prem host", `
+    showExtra(`Negative tests on ${data.host || hostName()}`, `
       <table class="kv">
         <tr><th>Check</th><th>Expected</th><th>Observed</th><th></th></tr>
         ${data.checks.map((c) => `<tr><td><b>${esc(c.id)}</b> ${esc(c.title)}</td><td>${esc(c.expect)}</td><td><code>${esc(c.observed)}</code></td>
@@ -175,9 +180,11 @@
     const data = await callLab("GET", "/api/spiffe/server", "Reading the SPIRE server state");
     if (!data) return;
     showExtra("SPIRE server state (VM1)", `
-      <h3>Attested agents (nodes that proved their TPM)</h3><pre class="json">${esc(data.agents)}</pre>
-      <h3>Registration entries (which process gets which SPIFFE ID)</h3><pre class="json">${esc(data.entries)}</pre>
-      <h3>TPM allowlist (endorsement key hashes the server accepts)</h3><pre class="json">${esc(data.tpmAllowlist)}</pre>
+      <h3>Attested agents (hosts that proved a TPM-bound DevID)</h3><pre class="json">${esc(data.agents)}</pre>
+      <h3>Registration entries: node alias (which hosts) and workload (which process)</h3><pre class="json">${esc(data.entries)}</pre>
+      <h3>Registry as code (spiffe/registry/entries.json, as applied)</h3><pre class="json">${esc(data.registry)}</pre>
+      <h3>DevID CA the server trusts (issued by the lab CA VM)</h3><pre class="json">${esc(data.devIdCa)}</pre>
+      <h3>Endorsement CA the server trusts (the lab's EK CA, see docs)</h3><pre class="json">${esc(data.endorsementCa)}</pre>
       <h3>Key publisher (where the public signing keys go)</h3><pre class="json">${esc(data.keyPublisher)}</pre>`);
   });
 
@@ -216,7 +223,11 @@
     el("spf-agent").textContent = `POC Claims OnPrem Agent · ${info.onPremAgentIdentityClientId} · Claims.Analyze.All`;
     el("spf-spiffe-id").textContent = info.spiffeId;
     el("spf-issuer-url").textContent = info.issuerUrl;
-    el("spf-api").textContent = `${info.claimsApiUrl} (private address inside the lab network)`;
+    el("spf-api").textContent = `${info.claimsApiUrl} (hosted Claims API, App Service, via the PDP)`;
+    el("spf-alias").textContent = info.trustDomain && info.role ? `spiffe://${info.trustDomain}/nodes/${info.role}` : "—";
+    const pick = el("spf-host-pick");
+    pick.innerHTML = (info.hosts || []).map((h) => `<option value="${h.number}">${esc(h.name)}</option>`).join("")
+      || `<option value="1">onprem1</option>`;
     el("spf-cmp-azp-shared").textContent = info.sharedAgentIdentityClientId || "—";
     el("spf-cmp-bp-shared").textContent = info.sharedBlueprintClientId || "—";
   })();
