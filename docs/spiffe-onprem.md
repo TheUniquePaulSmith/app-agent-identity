@@ -208,6 +208,10 @@ registry (the *PDP entities* sub-tab), or the PDP denies an agent it does not kn
 - **Lab shortcuts.** The mock Claims API is plain HTTP inside the VNet; the SPIRE server uses SQLite
   and an on-disk key; one registration entry; no high availability.
 
+How each of these would change for hundreds of hosts and many workload types (node enrollment from
+inventory or DevID certificates, node aliases, one blueprint per workload type, lifecycle, high
+availability, audit) is described in [On-prem workload at scale](spiffe-at-scale.md).
+
 ## 10J. The web UI tab
 
 The host application's tab *On-prem workload (SPIFFE)* is a viewer for presenting the lab. It does not

@@ -1,0 +1,455 @@
+# On-prem workload at scale: managing NHIs with TPM attestation
+
+[Back to the on-prem workload lab](spiffe-onprem.md) · [Back to the README](../README.md)
+
+The [on-prem workload lab](spiffe-onprem.md) proves the path for **one host and one workload**. This
+page describes how the same design would change to run hundreds or thousands of hosts and many
+workload types without losing track of the non-human identities (NHIs) behind them.
+
+It is design guidance, not something this repository deploys. Nothing here has been tested in the
+lab unless it says so.
+
+At scale, keep two questions apart:
+
+1. **Which machines are trusted?** A hardware fact, owned by provisioning and inventory.
+2. **Which workload is a process?** A declaration made once per **workload type**, not once per host.
+
+The lab hard-wires both per node. That is the part that does not scale.
+
+## Contents
+
+- [What the lab does today](#what-the-lab-does-today)
+- [The target picture](#the-target-picture)
+- [1. Node enrollment: from a hand-made allowlist to a provisioning pipeline](#1-node-enrollment-from-a-hand-made-allowlist-to-a-provisioning-pipeline)
+- [2. Workload registration: once per workload type](#2-workload-registration-once-per-workload-type)
+- [3. Entra: the constraint that shapes everything](#3-entra-the-constraint-that-shapes-everything)
+- [4. Lifecycle: joiner, mover, leaver](#4-lifecycle-joiner-mover-leaver)
+- [5. Running the SPIRE server at scale](#5-running-the-spire-server-at-scale)
+- [6. Audit across both systems](#6-audit-across-both-systems)
+- [7. Rollout order](#7-rollout-order)
+- [Summary: lab versus at scale](#summary-lab-versus-at-scale)
+
+## What the lab does today
+
+| Layer | Lab | Where |
+| --- | --- | --- |
+| Node trust | One file per host, named after its TPM endorsement key (EK) hash, copied into `/etc/spire/server/tpm-ek-hashes` by the deploy script | [enroll-node.sh](../spiffe/setup/enroll-node.sh) |
+| Workload entry | `parentID` is that one host's agent ID, `spiffe://<td>/spire/agent/tpm/<ek-hash>` | [enroll-node.sh](../spiffe/setup/enroll-node.sh) |
+| Entra | One blueprint, one federated credential, exact match on issuer and SPIFFE ID | [Configure-SpiffeEntra.ps1](../Configure/Configure-SpiffeEntra.ps1) |
+| SPIRE server | One server, SQLite datastore, signing keys on local disk | [server.conf.tmpl](../spiffe/conf/server.conf.tmpl) |
+
+```mermaid
+flowchart LR
+    subgraph Today["Lab: everything is per host"]
+        direction LR
+        H1["Host 1<br/>EK hash a1b2…"] --> A1["agent ID<br/>…/agent/tpm/a1b2…"]
+        H2["Host 2<br/>EK hash c3d4…"] --> A2["agent ID<br/>…/agent/tpm/c3d4…"]
+        H3["Host N<br/>EK hash e5f6…"] --> A3["agent ID<br/>…/agent/tpm/e5f6…"]
+        A1 --> E1["workload entry #1"]
+        A2 --> E2["workload entry #2"]
+        A3 --> E3["workload entry #N"]
+        E1 & E2 & E3 --> W["spiffe://td/agents/claims-onprem"]
+    end
+```
+
+For one workload on 500 hosts, that is 500 allowlist files written by hand and 500 workload entries.
+Changing the workload's selectors (a new binary path, say) means editing all 500.
+
+## The target picture
+
+```mermaid
+flowchart TB
+    subgraph Prov["Provisioning (source of truth)"]
+        INV[("Inventory / CMDB<br/>host, site, role, EK hash or DevID")]
+        PIPE["Imaging / build pipeline"]
+    end
+
+    subgraph SPIRE["SPIRE control plane"]
+        RECON["Reconciler<br/>(runs on a schedule)"]
+        SRV["SPIRE servers (HA)"]
+        DB[("PostgreSQL datastore")]
+        KV[("Key Vault<br/>JWT signing keys")]
+    end
+
+    subgraph Git["Git (identity as code)"]
+        WL["workload types<br/>selectors, SPIFFE IDs, TTLs"]
+        MAP["SPIFFE ID → blueprint map"]
+    end
+
+    subgraph Fleet["On-prem fleet"]
+        N1["host + TPM + SPIRE agent"]
+        N2["host + TPM + SPIRE agent"]
+        N3["…"]
+    end
+
+    subgraph Entra["Microsoft Entra"]
+        BP["one blueprint per workload type<br/>one federated credential each"]
+        AI["agent identities"]
+    end
+
+    ISS["Issuer<br/>storage static website<br/>/.well-known + /keys"]
+
+    PIPE -- "reads EK / issues DevID" --> INV
+    INV --> RECON
+    WL --> RECON
+    RECON -- "node allowlist,<br/>node aliases,<br/>workload entries" --> SRV
+    SRV --- DB
+    SRV --- KV
+    SRV -- "azure_blob publisher" --> ISS
+    Fleet -- "TPM attestation" --> SRV
+    MAP -- "pipeline creates" --> BP
+    BP --> AI
+    ISS -. "Entra reads keys" .-> Entra
+```
+
+Everything on the left is automated from two sources of truth: **inventory** (which machines) and
+**Git** (which workloads). Nobody edits the SPIRE server or the blueprints by hand.
+
+## 1. Node enrollment: from a hand-made allowlist to a provisioning pipeline
+
+### Option A: keep `spire-tpm-plugin`, feed the allowlist from inventory
+
+This is the smallest change from the lab. The plugin stays; the allowlist is generated instead of
+typed.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Img as Imaging pipeline
+    participant Host as New host (TPM)
+    participant Inv as Inventory / CMDB
+    participant Rec as Reconciler
+    participant Srv as SPIRE server
+    participant Agt as SPIRE agent (on host)
+
+    Img->>Host: image the machine
+    Img->>Host: run get_tpm_pubhash
+    Host-->>Img: EK public key hash
+    Img->>Inv: record host, site, role, EK hash
+    Rec->>Inv: read approved hosts
+    Rec->>Srv: write tpm-ek-hashes/<hash> and the node-alias entry
+    Agt->>Srv: attest (TPM credential activation)
+    Srv->>Srv: EK hash on the allowlist?
+    Srv-->>Agt: agent SVID, spiffe://td/spire/agent/tpm/<hash>
+```
+
+- The lab's setup script already reads the hash the same way (`get_tpm_pubhash` in
+  [setup-onprem-host.sh](../spiffe/setup/setup-onprem-host.sh)). At scale, the imaging pipeline runs
+  it, not an operator.
+- With hardware TPMs, also set the plugin's `ca_path` to the TPM manufacturers' EK CA certificates.
+  That proves the TPM is **genuine**, but not that it is **ours**, so keep the allowlist alongside it.
+- The plugin only gives per-host selectors (the EK hash). Grouping hosts therefore takes one small
+  node-alias entry per host (see [section 2](#2-workload-registration-once-per-workload-type)),
+  generated from inventory along with the allowlist file.
+
+### Option B: TPM DevID certificates (SPIRE's built-in `tpm_devid` attestor)
+
+The longer-term answer. When a machine is provisioned, your own CA issues it a **DevID**
+certificate (IEEE 802.1AR) whose key lives in the TPM. The SPIRE server trusts that CA, not a list.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Prov as Provisioning station
+    participant TPM as Host TPM
+    participant CA as DevID CA (yours)
+    participant Srv as SPIRE server
+    participant Agt as SPIRE agent
+
+    Prov->>TPM: create DevID key (never leaves the TPM)
+    Prov->>CA: CSR + proof the key is in this TPM (EK)
+    CA-->>Prov: DevID cert, subject CN = host, OU/issuer = site or role
+    Prov->>TPM: store the cert next to the key
+    Note over Srv: trusts the DevID CA bundle, no per-host list
+    Agt->>Srv: attest with DevID cert, signed by the TPM key
+    Srv->>Srv: chain to the DevID CA? key in a TPM with a genuine EK?
+    Srv-->>Agt: agent SVID + selectors from the cert (subject, issuer, fingerprint)
+```
+
+- **Enrollment becomes "provisioning issued a certificate".** Revoking or not renewing the DevID
+  is how a host is removed.
+- **Grouping comes free.** The certificate subject or issuer can carry the site or role, so one
+  node-alias entry covers a whole group of hosts.
+- **Check before you commit to it:** the exact selector names for the SPIRE version you deploy, and
+  whether Azure Trusted Launch vTPMs make DevID provisioning practical. That needs a spike like the
+  ones that preceded this lab.
+
+### Integrity is a separate decision
+
+Neither option checks PCR values, so neither proves the host booted unmodified software. If that
+matters, add measured boot (or a remote attestation service) as a separate gate. Do not assume
+TPM attestation gives it to you.
+
+## 2. Workload registration: once per workload type
+
+Use **node aliases**. A node-alias entry (`spire-server entry create -node`) gives a group of
+attested agents one extra SPIFFE ID. Workload entries then use that alias as their `parentID`.
+
+```mermaid
+flowchart LR
+    subgraph Nodes["Attested agents"]
+        A1["…/agent/tpm/a1b2…"]
+        A2["…/agent/tpm/c3d4…"]
+        A3["…/agent/tpm/e5f6…"]
+        A4["…/agent/tpm/9f8e…"]
+    end
+
+    subgraph Aliases["Node aliases (one per group)"]
+        G1["spiffe://td/nodes/claims-hosts"]
+        G2["spiffe://td/nodes/billing-hosts"]
+    end
+
+    subgraph Workloads["Workload entries (one per type)"]
+        W1["spiffe://td/agents/claims-onprem<br/>unix:uid, unix:path, systemd:id"]
+        W2["spiffe://td/agents/billing-recon<br/>unix:uid, unix:path, systemd:id"]
+    end
+
+    A1 & A2 & A3 --> G1
+    A4 --> G2
+    G1 --> W1
+    G2 --> W2
+```
+
+| | Lab | With node aliases |
+| --- | --- | --- |
+| New host for an existing workload type | new allowlist file + new workload entry | allowlist file + alias membership (Option A), or nothing (Option B) |
+| Change a workload's selectors | edit one entry per host | edit one entry |
+| Entries for 500 hosts × 3 workload types | 1,500 | 3 workload entries + up to 500 alias entries (Option A) or a handful (Option B) |
+
+How alias membership is expressed:
+
+- **Option A (`spire-tpm-plugin`):** many node entries can share the same alias SPIFFE ID, each
+  with one host's `tpm:pub_hash` selector. The reconciler generates them from inventory.
+- **Option B (`tpm_devid`):** one node entry per group, matching a selector every host in the
+  group shares (for example the DevID issuer or a subject field).
+
+### Identity as code
+
+Keep workload types in Git and let a reconciler apply them through the SPIRE server API. It deletes
+anything not in Git. On Kubernetes, `spire-controller-manager` does this job.
+
+```mermaid
+flowchart LR
+    PR["Pull request<br/>new or changed workload type"] --> REV{"Review<br/>(owner + security)"}
+    REV -- "merge" --> CI["Pipeline"]
+    CI --> R1["SPIRE: workload entry<br/>(server API)"]
+    CI --> R2["Entra: blueprint + federated credential<br/>+ agent identity + role"]
+    CI --> R3["Map file: SPIFFE ID ↔ blueprint ↔ owner"]
+    NIGHT["Scheduled reconcile"] -. "delete what is not in Git" .-> R1
+    NIGHT -. "report drift" .-> R2
+```
+
+One pull request creates both sides, the SPIRE entry and the Entra objects, so they cannot drift
+apart without someone noticing.
+
+## 3. Entra: the constraint that shapes everything
+
+- An Entra application allows **at most 20 federated identity credentials**, and each one matches
+  issuer, subject and audience **exactly**. Blueprints are applications, so expect the same cap
+  (not yet confirmed for blueprints specifically).
+- Entra's wildcard-style ("flexible") federated credentials are only offered for a few named
+  issuers. A SPIRE issuer is not one of them at the time of writing.
+
+So you **cannot** map hosts to Entra identities. You map **workload types**:
+
+```mermaid
+flowchart LR
+    subgraph SPIRE["SPIRE (runtime, many)"]
+        H["500 hosts"] --> S1["spiffe://td/agents/claims-onprem"]
+        H2["40 hosts"] --> S2["spiffe://td/agents/billing-recon"]
+    end
+
+    subgraph Entra["Entra (governed, few)"]
+        B1["Blueprint: Claims OnPrem<br/>1 federated credential"]
+        B2["Blueprint: Billing Recon<br/>1 federated credential"]
+        I1["Agent identity: Claims OnPrem Agent"]
+        I2["Agent identity: Billing Recon Agent"]
+        B1 --> I1
+        B2 --> I2
+    end
+
+    S1 -- "subject = SPIFFE ID" --> B1
+    S2 -- "subject = SPIFFE ID" --> B2
+```
+
+| Rule | Why |
+| --- | --- |
+| One blueprint per workload type, one federated credential per blueprint | The credential authenticates the **blueprint**, and a blueprint may act as any of its agent identities ([10D, the trust gap](spiffe-onprem.md#10d-the-mapping-and-the-trust-gap)). A shared blueprint lets every workload type become every agent. |
+| The SPIFFE ID names the workload type, never the host | Keeps the Entra identity count proportional to workload types, and keeps you under the 20-credential cap. |
+| Host-level detail stays in SPIRE | Which host made a call is answered by SPIRE's logs ([section 6](#6-audit-across-both-systems)), not by Entra. |
+| Every blueprint has an owner and a sponsor, and an access review | Orphaned NHIs are found in Entra reviews, not in SPIRE. |
+| Permissions go on the agent identity, least privilege per type | A compromised host can only reach what its workload type could. |
+
+## 4. Lifecycle: joiner, mover, leaver
+
+```mermaid
+stateDiagram-v2
+    [*] --> Provisioned: imaged, EK read or DevID issued
+    Provisioned --> Approved: recorded in inventory
+    Approved --> Attested: SPIRE agent attests with the TPM
+    Attested --> Attested: re-image (EK unchanged)
+    Attested --> Moved: role or site changes
+    Moved --> Attested: alias membership updated by reconciler
+    Attested --> Replaced: motherboard / TPM swapped
+    Replaced --> Approved: new EK or DevID recorded, old one removed
+    Attested --> Decommissioned: removed from inventory
+    Decommissioned --> [*]: allowlist removed, agent evicted and banned
+```
+
+| Event | SPIRE | Entra |
+| --- | --- | --- |
+| New host, existing workload type | allowlist + alias membership (Option A) or nothing (Option B) | nothing |
+| Re-image | nothing: the EK is stable (confirmed in the lab across deallocate) | nothing |
+| Role change | move the host to another alias | nothing |
+| TPM or motherboard replaced | remove the old EK, enroll the new one | nothing |
+| Decommission | remove from the allowlist, `agent evict`, and `agent ban` so it cannot re-attest | nothing |
+| Compromised host | `agent ban` first, then investigate | consider disabling the agent identity if the whole workload type is suspect |
+| New workload type | workload entry from Git | blueprint, federated credential, agent identity, role (same pull request) |
+| Workload type retired | delete the entry | delete the federated credential, blueprint and agent identity |
+
+The lab's `unenroll` does the first two steps of decommissioning (remove the hash, evict). It does
+not ban.
+
+### The reconcile loop
+
+```mermaid
+flowchart TB
+    START(["Scheduled run"]) --> READ["Read inventory, Git,<br/>SPIRE agents and entries,<br/>Entra blueprints"]
+    READ --> C1{"Agent attested<br/>but not in inventory?"}
+    C1 -- yes --> X1["Ghost host: evict + ban, alert"]
+    C1 -- no --> C2{"In inventory<br/>but never attested?"}
+    C2 -- yes --> X2["Stuck enrollment: report"]
+    C2 -- no --> C3{"Entry or blueprint<br/>not in Git?"}
+    C3 -- yes --> X3["Drift: delete (SPIRE) / report (Entra)"]
+    C3 -- no --> C4{"Blueprint with no owner,<br/>or more than one credential?"}
+    C4 -- yes --> X4["Governance gap: open a ticket"]
+    C4 -- no --> OK(["Clean"])
+```
+
+## 5. Running the SPIRE server at scale
+
+```mermaid
+flowchart TB
+    subgraph Azure["Azure (or primary data centre)"]
+        LB["Load balancer :8081"]
+        S1["SPIRE server 1"]
+        S2["SPIRE server 2"]
+        PG[("Azure Database for PostgreSQL")]
+        KV[("Azure Key Vault<br/>KeyManager azure_key_vault")]
+        BLOB["Storage static website<br/>issuer + /keys"]
+        LB --> S1 & S2
+        S1 & S2 --- PG
+        S1 & S2 --- KV
+        S1 -- "BundlePublisher azure_blob" --> BLOB
+    end
+
+    subgraph SiteA["On-prem site A"]
+        DA["Downstream SPIRE server"]
+        AA["SPIRE agents + TPMs"]
+        AA --> DA
+    end
+
+    subgraph SiteB["On-prem site B"]
+        DB2["Downstream SPIRE server"]
+        AB["SPIRE agents + TPMs"]
+        AB --> DB2
+    end
+
+    DA -- "UpstreamAuthority spire" --> LB
+    DB2 -- "UpstreamAuthority spire" --> LB
+    BLOB -. "one issuer, one JWKS" .-> ENTRA["Microsoft Entra"]
+```
+
+| Lab | At scale | Why |
+| --- | --- | --- |
+| SQLite | PostgreSQL (`DataStore "sql"`, `database_type = "postgres"`) | Several servers share one datastore |
+| One server | Two or more behind a load balancer | Agents keep renewing during a server restart |
+| `KeyManager "disk"` | `KeyManager "azure_key_vault"`, with the servers' managed identities | Signing keys never sit on disk, and every server signs for the same issuer. Fits the Azure-native rule of this POC. |
+| One site | A nested (downstream) server per site, chained to the root | A site keeps working during a WAN outage. Downstream JWT signing keys are propagated to the root bundle, so Entra still sees **one issuer and one key set**. Set the same `jwt_issuer` everywhere. |
+
+### Key rotation and Entra's cache
+
+Entra caches the issuer's key set. A new signing key must be **published before it is used**, or
+Entra rejects SVIDs until its cache refreshes. SPIRE prepares the next key ahead of time and the
+`azure_blob` publisher writes it as soon as the bundle changes.
+
+```mermaid
+sequenceDiagram
+    participant Srv as SPIRE server
+    participant Blob as Issuer /keys
+    participant Entra as Microsoft Entra
+    participant Wl as Workload
+
+    Note over Srv: key K1 active
+    Srv->>Srv: prepare K2 (part way through K1's lifetime)
+    Srv->>Blob: publish JWKS {K1, K2}
+    Entra->>Blob: refresh cache (its own schedule)
+    Note over Srv: K2 becomes active
+    Wl->>Srv: fetch JWT-SVID (signed with K2)
+    Wl->>Entra: token exchange
+    Entra->>Entra: K2 already cached, accept
+    Srv->>Blob: later, publish JWKS {K2} (K1 retired)
+```
+
+Keep `ca_ttl` long enough (the lab uses 168 hours) that the overlap is comfortably longer than
+Entra's cache refresh.
+
+## 6. Audit across both systems
+
+Neither system can answer "which machine was behind this Entra token?" on its own:
+
+- **Entra's sign-in logs** show which blueprint signed in and when. With one federated credential
+  per blueprint ([section 3](#3-entra-the-constraint-that-shapes-everything)), the blueprint tells
+  you the SPIFFE ID.
+- **The SPIRE server's logs** show which agent (and so which TPM and host) was issued a JWT-SVID
+  for that SPIFFE ID, and when.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Host as Host (agent ID …/tpm/a1b2…)
+    participant Srv as SPIRE server
+    participant Entra as Microsoft Entra
+    participant API as Claims API
+    participant LA as Log Analytics / Sentinel
+
+    Host->>Srv: workload asks for a JWT-SVID
+    Srv-->>Host: SVID, sub = …/agents/claims-onprem, valid 5 min
+    Srv->>LA: log: agent ID, SPIFFE ID, time
+    Host->>Entra: exchange SVID (federated credential)
+    Entra->>LA: sign-in log: blueprint, time
+    Host->>API: call with the agent identity token
+    API->>LA: request log: agent identity, time
+    LA->>LA: join on SPIFFE ID ↔ blueprint, within the 5-minute window
+```
+
+The short JWT-SVID lifetime (5 minutes in the lab) keeps that join window small. Send both logs to
+the same workspace from the start; reconstructing it after an incident is much harder.
+
+## 7. Rollout order
+
+```mermaid
+flowchart LR
+    P1["1. Inventory feeds<br/>the EK allowlist"] --> P2["2. Node aliases;<br/>workload entries from Git"]
+    P2 --> P3["3. One pipeline creates<br/>SPIRE entry + Entra objects"]
+    P3 --> P4["4. HA servers,<br/>PostgreSQL, Key Vault"]
+    P4 --> P5["5. Reconciler<br/>+ joined audit logs"]
+    P5 --> P6["6. Spike DevID;<br/>move to tpm_devid"]
+    P6 --> P7["7. Nested servers per site;<br/>measured boot if needed"]
+```
+
+Steps 1 to 3 remove the manual work and are useful even at ten hosts. Steps 4 and 5 matter once the
+SPIRE server is something production depends on. Steps 6 and 7 are the long-term shape.
+
+## Summary: lab versus at scale
+
+| Concern | Lab | At scale |
+| --- | --- | --- |
+| Which hosts are trusted | EK hash file written by the deploy script | Generated from inventory (Option A), or a DevID CA (Option B) |
+| Grouping hosts | none | Node aliases |
+| Workload entries | one per host | one per workload type, kept in Git |
+| Entra objects | one blueprint, one credential | one blueprint and one credential **per workload type**, created by the same pipeline |
+| Host removal | `enroll-node.sh unenroll` | reconciler: remove, evict, ban |
+| SPIRE server | single, SQLite, keys on disk | HA, PostgreSQL, Key Vault, nested per site |
+| Audit | read each log by hand | SPIRE and Entra logs joined in one workspace |
+| Boot integrity | not checked | separate measured-boot gate, if required |

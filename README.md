@@ -184,6 +184,7 @@ take them as parameters, and the Node servers stop if theirs are missing.
 | [MCP server as an OAuth resource](docs/mcp-server.md) | Own registration, audience binding, no token passthrough, on-behalf-of |
 | [Local LLM & Gateway MCP](docs/gateway.md) | The Azure deployment: API Management, AuthZEN + Cedar PDP, kill switch |
 | [On-prem workload: SPIFFE/SPIRE + TPM](docs/spiffe-onprem.md) | A workload with no Azure identity: TPM node attestation, JWT-SVID, federated credential on a secretless blueprint |
+| [On-prem workload at scale](docs/spiffe-at-scale.md) | Managing these NHIs across many hosts: enrollment from inventory or DevID, node aliases, one blueprint per workload type, lifecycle, HA, audit |
 
 **Background and reference:**
 
