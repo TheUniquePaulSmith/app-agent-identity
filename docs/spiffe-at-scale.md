@@ -27,6 +27,8 @@ The lab hard-wires both per node. That is the part that does not scale.
 - [5. Running the SPIRE server at scale](#5-running-the-spire-server-at-scale)
 - [6. Audit across both systems](#6-audit-across-both-systems)
 - [7. Rollout order](#7-rollout-order)
+- [8. Hosts without a TPM](#8-hosts-without-a-tpm)
+- [9. Enterprise deployment model](#9-enterprise-deployment-model)
 - [Summary: lab versus at scale](#summary-lab-versus-at-scale)
 
 ## What the lab does today
@@ -554,6 +556,149 @@ flowchart LR
 
 Steps 1 to 3 remove the manual work and are useful even at ten hosts. Steps 4 and 5 matter once the
 SPIRE server is something production depends on. Steps 6 and 7 are the long-term shape.
+
+## 8. Hosts without a TPM
+
+Not every host has a TPM. Pick the strongest root of trust available, in this order. Each step
+down is weaker.
+
+| Order | Root of trust | SPIRE node attestor | Notes |
+| --- | --- | --- | --- |
+| 1 | **Enable a virtual TPM** in the hypervisor | `tpm_devid` (or `tpm`) | Hyper-V Gen2, VMware vSphere and KVM/libvirt all offer vTPMs. Check whether yours provides an EK certificate, and who signs it. If it signs with its own CA, your PKI can trust that CA directly. Often the cheapest fix. |
+| 2 | **The platform vouches** for the node | `k8s_psat`, `aws_iid`, `gcp_iit`, Azure instance or managed-identity attestors | For pods and cloud VMs: the cluster or cloud signs the node's identity. Strong for "which instance", not for hardware integrity. |
+| 3 | **An internal-PKI certificate on disk** | `x509pop` | Provisioning issues the host a certificate from a dedicated host CA. It proves possession of the key, but the key is a file, so it can be copied. |
+| 4 | **The existing SSH host CA** | `sshpop` | The same idea, reusing SSH host certificates that many estates already issue. |
+| 5 | **One-time bootstrap only** | `join_token` | First boot or labs. Never a standing identity. |
+
+### Compensating controls when the key is a file
+
+- **Short lifetimes:** hours to days, renewed automatically by provisioning. A copied key expires
+  soon.
+- **Inventory decides:** issue only to hosts in inventory, with the role taken from inventory.
+- **Detect cloning:** alert when one agent ID attests from two addresses, and `agent ban` on
+  suspicion.
+- **Protect the file:** tight permissions, disk encryption, and a platform key store where one
+  exists.
+
+### Make the assurance level part of the identity
+
+The design rule: **a weaker attestation must never reach a stronger identity.** Group hosts into
+node aliases by how they were attested, and only allow a sensitive workload's entry under the
+hardware-attested alias. Carry the same split into Entra.
+
+```mermaid
+flowchart LR
+    subgraph HW["Hardware-attested"]
+        T1["tpm_devid hosts"] --> A1["spiffe://td/nodes/hw/claims-hosts"]
+    end
+    subgraph SW["Key on disk"]
+        X1["x509pop / sshpop hosts"] --> A2["spiffe://td/nodes/sw/claims-hosts"]
+    end
+    A1 --> W1["spiffe://td/hw/agents/claims-onprem"]
+    A2 --> W2["spiffe://td/sw/agents/claims-onprem"]
+    W1 --> B1["Blueprint: Claims OnPrem (hardware)<br/>Claims.Analyze.All"]
+    W2 --> B2["Blueprint: Claims OnPrem (software)<br/>narrower permissions, lower PDP limit"]
+```
+
+A workload on a TPM-less host still gets an identity, just never the one reserved for
+hardware-attested hosts. The PDP can tighten it further, for example a lower autonomous limit for
+the software-attested agent.
+
+## 9. Enterprise deployment model
+
+### Internal PKI around SPIRE
+
+Keep SPIRE's own signing authority separate from the CAs that identify hosts. One job per CA.
+
+```mermaid
+flowchart TB
+    ROOT["Enterprise root CA<br/>offline, or Managed HSM"]
+    ROOT --> HOST["Host CA<br/>DevID / x509pop host certificates<br/>used only by provisioning"]
+    ROOT --> EKCA["EK CA (only where needed)<br/>vouches for vTPMs that ship<br/>without an EK certificate"]
+    ROOT --> SI["SPIRE intermediate<br/>via an UpstreamAuthority plugin"]
+    SI --> SV["SPIRE servers"]
+    SV --> X509["X.509-SVIDs<br/>chain to the enterprise root"]
+    SV --> JWT["JWT-SVID signing keys<br/>SPIRE's own, published as a JWKS<br/>(what Entra reads)"]
+    HOST -. "trusted by" .-> SV
+    EKCA -. "trusted by" .-> SV
+```
+
+| Practice | Why |
+| --- | --- |
+| SPIRE's X.509 CA chains to the enterprise root through `UpstreamAuthority` (`disk`, `vault`, `aws_pca`, `gcp_cas`, `cert-manager`, `ejbca`, or `spire` for nesting) | Existing TLS clients trust workload certificates without a new root |
+| The host CA never signs workload certificates; SPIRE never signs host certificates | Compromising one does not hand over the other |
+| Root and issuing CA keys in Managed HSM / Key Vault; SPIRE uses the `azure_key_vault` KeyManager | No signing key on a disk |
+| JWT signing keys stay SPIRE's own | Entra trusts the published key set, not a certificate chain |
+
+### Topology
+
+```mermaid
+flowchart TB
+    subgraph Core["Core (two or more regions)"]
+        R1["Root SPIRE servers (HA)"]
+        PG[("PostgreSQL")]
+        KMS[("Key Vault / Managed HSM")]
+        OIDC["OIDC issuer<br/>discovery + JWKS"]
+        R1 --- PG
+        R1 --- KMS
+        R1 --> OIDC
+    end
+
+    subgraph DC["Data centre / site"]
+        D1["Downstream SPIRE server"]
+        V1["VMs: agent as a systemd service<br/>tpm_devid, x509pop"]
+        V1 --> D1
+    end
+
+    subgraph K8S["Kubernetes cluster"]
+        D2["Downstream SPIRE server"]
+        P1["Nodes: agent DaemonSet<br/>k8s_psat<br/>spire-controller-manager"]
+        P1 --> D2
+    end
+
+    subgraph Cloud["Cloud VMs"]
+        C1["Agents<br/>cloud instance attestors"]
+    end
+
+    D1 --> R1
+    D2 --> R1
+    C1 --> R1
+    OIDC -. "federated credentials" .-> ENTRA["Microsoft Entra / AWS / GCP"]
+    R1 <-. "SPIFFE federation" .-> OTHER["Other trust domains<br/>(non-prod, partners)"]
+```
+
+### The model, in short
+
+1. **Trust domains follow security boundaries, not teams.**
+   - Typically one for production and one for non-production, possibly one per regulated area.
+   - Connect them with SPIFFE federation.
+   - Connect to clouds through an OIDC issuer: SPIRE's `oidc-discovery-provider`, or a bundle
+     publisher as in the lab.
+2. **Servers are highly available and nested.**
+   - Root servers in two or more regions, sharing PostgreSQL, with keys in a key service.
+   - A downstream server per site or cluster, so agents talk to something local and survive WAN
+     outages.
+3. **An agent on every node.** A systemd service on VMs, a DaemonSet on Kubernetes. Workloads get
+   identities through the Workload API, by one of:
+   - a SPIFFE SDK
+   - Envoy's SDS
+   - `spiffe-helper` for apps that only read files
+4. **Attestation matches the platform, and the assurance level is visible in the SPIFFE ID**
+   ([section 8](#8-hosts-without-a-tpm)).
+5. **Registration is automated only.**
+   - `spire-controller-manager` on Kubernetes, GitOps plus a reconciler for VMs
+     ([section 2](#2-workload-registration-once-per-workload-type)).
+   - A naming convention such as `spiffe://<td>/<env>/<team>/<workload>`.
+6. **Entra mapping:** one blueprint and one federated credential per workload type and assurance
+   level, each with an owner and access reviews ([section 3](#3-entra-the-constraint-that-shapes-everything)).
+7. **Operations:**
+   - Prometheus telemetry from servers and agents.
+   - Upgrade servers before agents; agents may lag one minor version.
+   - Back up the datastore.
+   - Rehearse CA and key rotation.
+   - Alert on attestation failures and bans.
+8. **Build or buy.** Open-source SPIRE as above, or a commercially supported SPIRE distribution if
+   you would rather not run the control plane yourselves.
 
 ## Summary: lab versus at scale
 
