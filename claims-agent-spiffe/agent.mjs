@@ -20,6 +20,8 @@
 //
 // Usage: node agent.mjs [--json] [--fmi-path <agent identity client id>]
 //   --json            one machine-readable JSON document instead of the trace
+//   --show-tokens     DEMO ONLY: include the raw JWT-SVID, T1 and access token in
+//                     the output (used by the web UI tab). Off by default.
 //   --fmi-path <id>   act as this agent identity instead of
 //                     AGENT_IDENTITY_CLIENT_ID (negative test: an agent
 //                     identity that belongs to another blueprint)
@@ -42,7 +44,7 @@ import {
 } from "./lib/entra-exchange.mjs";
 import { TRACED_CLAIMS, createTrace, decodeJwtClaims, describeToken, pickClaims, redact } from "./lib/trace.mjs";
 
-const USAGE = "Usage: node agent.mjs [--json] [--fmi-path <agent identity client id>]";
+const USAGE = "Usage: node agent.mjs [--json] [--show-tokens] [--fmi-path <agent identity client id>]";
 
 const EXPECTED_STATUS = Object.freeze({ analyze: 200, archive: 403 });
 
@@ -51,7 +53,11 @@ export function parseCliArgs(argv = []) {
   try {
     ({ values } = parseArgs({
       args: argv,
-      options: { json: { type: "boolean", default: false }, "fmi-path": { type: "string" } },
+      options: {
+        json: { type: "boolean", default: false },
+        "show-tokens": { type: "boolean", default: false },
+        "fmi-path": { type: "string" },
+      },
       strict: true,
       allowPositionals: false,
     }));
@@ -60,7 +66,7 @@ export function parseCliArgs(argv = []) {
   }
   const fmiPath = values["fmi-path"]?.trim();
   if (values["fmi-path"] !== undefined && !fmiPath) throw new Error(`--fmi-path needs a value.\n${USAGE}`);
-  return { json: values.json, fmiPath };
+  return { json: values.json, showTokens: values["show-tokens"], fmiPath };
 }
 
 // Claims of a token Entra issued, for the trace only. A token that cannot be
@@ -134,7 +140,7 @@ export async function run({ argv = [], env = process.env, configPath, write, ret
   const agentIdentity = args.fmiPath ?? config.agentIdentityClientId;
   const overridden = args.fmiPath !== undefined && args.fmiPath !== config.agentIdentityClientId;
   const tokenUrl = tokenEndpoint(config.authorityHost, config.tenantId);
-  const trace = createTrace({ json: args.json, write });
+  const trace = createTrace({ json: args.json, showTokens: args.showTokens, write });
 
   const outcome = { analyzeStatus: null, archiveStatus: null };
   // The step in progress. If it throws, it is recorded as failed with whatever
@@ -161,6 +167,7 @@ export async function run({ argv = [], env = process.env, configPath, write, ret
       throw new Error(`the Workload API returned an SVID that is ${err.message}. Nothing was sent to Entra.`);
     }
     trace.step({ ...stage, ok: true, claims: pickClaims(svidClaims, TRACED_CLAIMS.svid) });
+    trace.reveal("svid", svid.token);
 
     // 2. Local pre-check, before the SVID leaves this machine.
     stage = { step: 2, name: "Pre-check the JWT-SVID before anything is sent to Entra", details: {} };
@@ -209,6 +216,7 @@ export async function run({ argv = [], env = process.env, configPath, write, ret
     stage.details.attempts = exchange.attempts;
     stage.details["T1"] = trace.protect(exchange.token);
     trace.step({ ...stage, ok: true, claims: tracedClaims(exchange.token, TRACED_CLAIMS.exchangeToken) });
+    trace.reveal("exchangeToken", exchange.token);
 
     // 4. Agent identity + T1 -> access token for the Claims API.
     stage = {
@@ -233,6 +241,7 @@ export async function run({ argv = [], env = process.env, configPath, write, ret
     stage.details.attempts = access.attempts;
     stage.details["access token"] = trace.protect(access.token);
     trace.step({ ...stage, ok: true, claims: tracedClaims(access.token, TRACED_CLAIMS.accessToken) });
+    trace.reveal("accessToken", access.token);
 
     // 5 and 6. Call the Claims API as the agent identity.
     const calls = [

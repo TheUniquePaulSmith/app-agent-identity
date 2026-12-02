@@ -106,3 +106,13 @@ table.grid-table td.mono { font-family: Consolas, monospace; }
 .badge.archived { background: #f1f5f9; color: var(--muted); }
 .badge.analyzed { background: #ecfdf3; color: var(--ok); }
 .badge.hold { background: #fef3f2; color: var(--deny); }
+
+/* On-prem workload (SPIFFE) tab */
+.jwt-raw { white-space: pre-wrap; word-break: break-all; max-height: 180px; overflow: auto; }
+.jwt-h { color: #f97583; }
+.jwt-p { color: #b392f0; }
+.jwt-s { color: #79b8ff; }
+div.jwt-h, div.jwt-p { font-weight: 600; }
+.trace-step table.spf-step td:first-child { width: 190px; }
+.trace-step table.spf-step td { word-break: break-word; }
+#spf-compare th, #spf-compare td { text-align: left; vertical-align: top; }

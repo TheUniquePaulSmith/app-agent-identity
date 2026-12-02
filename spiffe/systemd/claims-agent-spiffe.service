@@ -11,7 +11,10 @@ Type=oneshot
 User=svc-claims-agent
 WorkingDirectory=/opt/claims-agent-spiffe
 Environment=SPIFFE_ENDPOINT_SOCKET=unix:///run/spire/agent/public/api.sock
-ExecStart=/opt/node/bin/node /opt/claims-agent-spiffe/agent.mjs
+# Optional run options for one start (the web UI tab writes AGENT_ARGS here, for example
+# "--json --show-tokens", and removes the file afterwards). Absent = the plain trace.
+EnvironmentFile=-/run/claims-agent-spiffe.env
+ExecStart=/opt/node/bin/node /opt/claims-agent-spiffe/agent.mjs $AGENT_ARGS
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true

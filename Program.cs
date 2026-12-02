@@ -423,6 +423,7 @@ app.MapPost("/api/llm/test", async (LlmConnection? connection, AgentLoopService 
 // and the PDP's entity registry in the storage account (PdpEntityEndpoints.cs).
 app.MapGatewayEndpoints();
 app.MapPdpEntityEndpoints();
+app.MapSpiffeEndpoints();
 
 app.Run();
 

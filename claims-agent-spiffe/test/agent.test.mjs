@@ -379,6 +379,20 @@ test("--json: one machine-readable document, still without tokens", async () => 
   });
 });
 
+test("--show-tokens: demo mode puts the three raw tokens in the output, and only then", async () => {
+  await withLab({}, async ({ tokens, runAgent, output }) => {
+    await runAgent(["--json", "--show-tokens"]);
+    const doc = JSON.parse(output());
+    assert.equal(doc.ok, true);
+    assert.deepEqual(Object.keys(doc.tokens), ["svid", "exchangeToken", "accessToken"]);
+    for (const token of Object.values(doc.tokens)) assert.equal(token.split(".").length, 3);
+    // Every token the fakes handed out is one of the three revealed ones.
+    for (const token of Object.values(tokens).flat().filter((t) => typeof t === "string")) {
+      if (output().includes(token)) assert.ok(Object.values(doc.tokens).includes(token));
+    }
+  });
+});
+
 test("the fake Workload API rejects a call without the workload.spiffe.io header", async () => {
   const workloadApi = await startWorkloadApi({ svid: mintSvid() });
   const Client = loadWorkloadApi();
@@ -528,7 +542,7 @@ test("--fmi-path overrides the agent identity in both token requests", async () 
     assert.equal(tokenEndpoint.state.posts[1].form.client_id, OTHER_AGENT);
     assert.match(output(), /overridden by --fmi-path/);
   });
-  assert.deepEqual(parseCliArgs(["--json", "--fmi-path", OTHER_AGENT]), { json: true, fmiPath: OTHER_AGENT });
+  assert.deepEqual(parseCliArgs(["--json", "--fmi-path", OTHER_AGENT]), { json: true, showTokens: false, fmiPath: OTHER_AGENT });
   assert.throws(() => parseCliArgs(["--nope"]), /Usage: node agent\.mjs/);
 });
 

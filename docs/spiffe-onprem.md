@@ -15,7 +15,8 @@ The workload proves what it is with [SPIFFE](https://spiffe.io/) instead:
    blueprint, and issues tokens for one agent identity.
 4. The Claims API sees an ordinary agent identity token. Nothing changes for the resource.
 
-It is an optional lab with no tab in the web UI. It runs on two Azure VMs; the second one stands in
+It is an optional lab. The web UI tab *On-prem workload (SPIFFE)* views it ([10J](#10j-the-web-ui-tab));
+nothing of it runs in the host application. It runs on two Azure VMs; the second one stands in
 for the on-prem machine.
 
 ## 10A. The identity stack
@@ -206,3 +207,31 @@ registry (the *PDP entities* sub-tab), or the PDP denies an agent it does not kn
 - **App-only.** This path has no user and no on-behalf-of exchange.
 - **Lab shortcuts.** The mock Claims API is plain HTTP inside the VNet; the SPIRE server uses SQLite
   and an on-disk key; one registration entry; no high availability.
+
+## 10J. The web UI tab
+
+The host application's tab *On-prem workload (SPIFFE)* is a viewer for presenting the lab. It does not
+take part in the flow: the JWT-SVID is fetched and exchanged on the on-prem host, never on the machine
+that runs the web app, and the host application's own client secrets are not involved.
+
+| Button | What it does | Where |
+| --- | --- | --- |
+| Run the workload on the on-prem host | starts `claims-agent-spiffe.service` once with `--json --show-tokens` and shows every step, what the host is (uid, binary, unit, TPM endorsement key hash) and the three raw tokens with their decoded header and claims | VM2 |
+| Ask for another blueprint's agent (must fail) | the same run with `--fmi-path` set to `AgentIdentity:ClientId`; Entra refuses token request 2 (`AADSTS7002134`) | VM2 |
+| Negative tests on the host | N1, N2, N3 and the managed identity probe from [10G](#10g-checks-and-negative-tests) | VM2 |
+| SPIRE server state | attested agents, registration entries, the TPM allowlist, the key publisher settings | VM1 |
+| Issuer: what Entra reads | the discovery document and the published key set | storage static website |
+
+How it reaches the lab: each button makes the host application (`SpiffeEndpoints.cs`) open **one SSH
+connection** with the lab-only config that `Deploy-SpiffeLab.ps1` wrote, the same path an operator
+uses. The on-prem host still accepts nothing from the internet. So the tab works only on the machine
+that deployed the lab (it needs `Configure/spiffe-lab.local.json` and the lab's SSH key). If SSH is
+briefly unreachable the tab waits and retries.
+
+**Raw tokens are shown on purpose.** This is a teaching tool: `--show-tokens` makes the workload include
+the JWT-SVID, the exchange token and the access token in its output, and the tab displays them. The
+flag is off by default, so `systemctl start claims-agent-spiffe` and the test driver still print no
+token. A real workload must never log or return its tokens.
+
+After pulling a version with this tab into an existing lab, re-run `Deploy-SpiffeLab.ps1 -SkipInfra`
+once: the on-prem host needs the updated workload and unit.
