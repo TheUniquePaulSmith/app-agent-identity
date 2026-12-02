@@ -174,6 +174,120 @@ sequenceDiagram
   whether Azure Trusted Launch vTPMs make DevID provisioning practical. That needs a spike like the
   ones that preceded this lab.
 
+### Option B in depth: TPM DevID
+
+#### Two identities in one TPM
+
+| | Endorsement key (EK) | Local DevID (LDevID) |
+| --- | --- | --- |
+| Created by | the TPM manufacturer | you, at provisioning |
+| Proves | "this is a genuine TPM" | "this is a host we enrolled, with these attributes" |
+| Certificate signed by | the manufacturer's CA (for an Azure vTPM: Microsoft's Azure Virtual TPM CA) | your own DevID CA |
+| Key | fixed in the TPM | generated inside the TPM, never leaves it |
+| Changes when | the TPM is replaced | you reissue or renew the certificate |
+
+There is also an *IDevID*, a DevID the manufacturer installs at the factory. SPIRE's `tpm_devid`
+attestor supports only LDevIDs. That suits an enterprise: you own the CA, so you decide what the
+certificate says.
+
+#### The chain of trust, from chip to agent identity
+
+```mermaid
+flowchart TB
+    MCA["TPM manufacturer CA<br/>(endorsement_ca_path)"] -- signs --> EK["EK certificate<br/>genuine TPM"]
+    DCA["Your DevID CA<br/>(devid_ca_path)"] -- "signs, after the TPM proofs" --> DEVID["LDevID certificate<br/>CN = host, OU = role<br/>key resident in that same TPM"]
+    EK -. "same TPM" .- DEVID
+    DEVID -- "tpm_devid attestation" --> AGENT["SPIRE agent ID<br/>…/agent/tpm_devid/&lt;cert fingerprint&gt;<br/>selectors from the certificate"]
+    AGENT -- "selectors match" --> ALIAS["Node alias<br/>spiffe://td/nodes/claims-agent-hosts"]
+    ALIAS -- "parentID" --> WL["Workload entry<br/>spiffe://td/agents/claims-onprem<br/>+ user, binary, systemd unit"]
+    WL -- "JWT-SVID sub" --> FIC["Federated credential<br/>on the blueprint"]
+    FIC --> AI["Agent identity<br/>Claims.Analyze.All"]
+```
+
+Read it top to bottom. A process gets the agent identity only when:
+
+1. it runs as the expected user, binary and unit (workload entry),
+2. on a host whose certificate says the right role (node alias),
+3. the certificate came from your CA,
+4. and its key sits in a genuine TPM.
+
+#### What the server checks at attestation
+
+1. **The certificate is yours:** the DevID certificate chains to `devid_ca_path`.
+2. **The agent holds the key:** it signs a fresh server nonce with the DevID key.
+3. **The key lives in a genuine TPM:** the agent answers an encrypted challenge that only the TPM
+   holding the DevID key can solve. Its EK certificate must chain to `endorsement_ca_path`.
+
+If all three pass, the agent gets `spiffe://<td>/spire/agent/tpm_devid/<fingerprint>` and these
+selectors:
+
+| Selector | From | Use it for |
+| --- | --- | --- |
+| `tpm_devid:subject:cn:<cn>` | subject common name | one host (rarely what you want) |
+| `tpm_devid:subject:oid:<OID>:<value>` | any string subject attribute, standard or custom OID | **role, site, environment**: the grouping you match on |
+| `tpm_devid:issuer:cn:<cn>` | issuing CA | "issued by our DevID CA" |
+| `tpm_devid:fingerprint:<sha1>` | each CA in the chain, not the leaf | pinning a specific issuing CA |
+
+The fingerprint in the agent ID is the **leaf certificate's**, so the agent ID changes on every
+renewal. Never parent a workload entry on an agent ID; parent it on a node alias.
+
+#### Provisioning: where the trust actually comes from
+
+The TPM proofs show the key is in a genuine TPM. They say nothing about whether `OU=claims-agent-hosts`
+is true. The SPIRE documentation is explicit that the DevID issuer must validate subject attributes
+before signing. So the provisioning step carries the trust:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Op as Operator / provisioning pipeline
+    participant Host as New host (TPM)
+    participant CA as DevID CA
+    participant Inv as Inventory
+
+    Op->>Host: request
+    Host->>Host: create DevID key (sign, fixedTPM, fixedParent)
+    Host->>Host: create attestation key (AK)
+    Host->>Host: tpm2_certify: AK signs "this DevID key is in me"
+    Host-->>Op: EK cert, EK pub, AK pub, DevID pub, certify proof
+    Op->>CA: challenge(request)
+    CA->>CA: EK cert chains to the manufacturer CA? EK pub matches?
+    CA->>CA: tpm2_makecredential(secret, EK pub, AK name)
+    CA-->>Op: encrypted credential
+    Op->>Host: activate(credential)
+    Host->>Host: tpm2_activatecredential: only this TPM, holding this AK, can decrypt
+    Host-->>Op: secret
+    Op->>Inv: role for this host?
+    Inv-->>Op: claims-agent-hosts
+    Op->>CA: issue(secret, host, role)
+    CA->>CA: secret matches? certify signed by that AK? names the DevID key?
+    CA-->>Op: LDevID cert, CN = host, OU = role, valid 30 days
+    Op->>Host: install cert (+ key blobs for the SPIRE agent)
+```
+
+- **Credential activation** proves the AK is in the same TPM as that EK.
+- **`tpm2_certify`** proves the DevID key is in the same TPM as that AK.
+- Together they put the DevID key in the genuine TPM the EK certificate describes.
+- **The role comes from inventory**, never from the host's request.
+
+How to protect it:
+
+| Concern | Practice |
+| --- | --- |
+| The CA key | root offline, or in Key Vault / Managed HSM; a dedicated issuing CA that signs only DevIDs |
+| What gets signed | never sign without the EK chain, credential activation and certify all passing |
+| Attributes | role, site and environment from inventory or the purchase order |
+| Removal | short lifetimes (days to weeks) with automatic renewal, plus `spire-server agent ban` for anything urgent. The SPIRE docs do not describe revocation-list checking, so do not rely on one. |
+
+#### Practical notes
+
+- `tpm2_create` writes key blobs with a two-byte length prefix. The SPIRE agent wants raw
+  `TPMT_PUBLIC` / `TPMT_PRIVATE`, so strip the prefix.
+- `tpm_devid` needs TPM 2.0 and an EK **certificate**, not just an EK. Check the platform has one
+  before designing around it. An Azure Trusted Launch vTPM's chain is published as *Azure Virtual
+  TPM Root Certificate Authority 2023* in the Trusted Launch FAQ.
+- The agent creates a temporary RSA attestation key, whatever the DevID key type.
+
 ### Integrity is a separate decision
 
 Neither option checks PCR values, so neither proves the host booted unmodified software. If that
