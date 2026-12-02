@@ -5,6 +5,10 @@
 // appears only as `<jwt, N chars>`. As a second line of defence every line
 // passes through redact() on its way out: tokens registered with protect(),
 // and anything else shaped like a JWT, are replaced before they are written.
+//
+// The one exception is opt-in: with showTokens (the --show-tokens flag, meant
+// for demos and teaching) the raw tokens are part of the output and nothing is
+// redacted. Never use it where the output is kept.
 
 // Claims shown per hop. Anything not listed here is never printed.
 export const TRACED_CLAIMS = Object.freeze({
@@ -84,11 +88,13 @@ function renderStep({ step, name, ok, details = {}, claims, error }) {
  * @param {{ json?: boolean, write?: (line: string) => void }} [options]
  *   json: collect the steps and write one JSON document at the end.
  *   write: where lines go (default: stdout).
+ *   showTokens: demo mode. Raw tokens are written and nothing is redacted.
  */
-export function createTrace({ json = false, write = (line) => process.stdout.write(`${line}\n`) } = {}) {
+export function createTrace({ json = false, showTokens = false, write = (line) => process.stdout.write(`${line}\n`) } = {}) {
   const secrets = new Set();
   const steps = [];
-  const clean = (text) => redact(text, secrets);
+  const tokens = {};
+  const clean = (text) => (showTokens ? String(text) : redact(text, secrets));
   const emit = (line) => write(clean(line));
 
   if (!json) {
@@ -103,6 +109,13 @@ export function createTrace({ json = false, write = (line) => process.stdout.wri
       return describeToken(token);
     },
 
+    /** Demo mode only: keeps the raw token under a name (svid, exchangeToken, accessToken) for the output. */
+    reveal(name, token) {
+      if (!showTokens) return;
+      tokens[name] = token;
+      if (!json) emit(`      ${`raw ${name}`.padEnd(LABEL_WIDTH)} ${token}`);
+    },
+
     /** Removes every protected token (and anything JWT-shaped) from a text. */
     clean,
 
@@ -114,7 +127,7 @@ export function createTrace({ json = false, write = (line) => process.stdout.wri
 
     /** Writes the closing line (or the JSON document) and returns the full result. */
     finish(summary) {
-      const result = { ...summary, steps };
+      const result = showTokens ? { ...summary, steps, tokens } : { ...summary, steps };
       if (json) {
         emit(JSON.stringify(result, null, 2));
       } else {

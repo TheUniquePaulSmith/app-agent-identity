@@ -25,6 +25,7 @@
     <button data-tab="direct">Application runtime (direct API)</button>
     <button data-tab="agent">Agent runtime loop (LLM + MCP)</button>
     <button data-tab="gateway">Local LLM &amp; Gateway MCP</button>
+    <button data-tab="spiffe">On-prem workload (SPIFFE)</button>
   </nav>
 
   <!-- ================================================================ -->
@@ -318,11 +319,101 @@
     </div>
   </section>
 
+  <!-- ================================================================ -->
+  <section id="tab-spiffe" class="tab">
+    <div class="card" id="spf-missing" hidden>
+      <h2>The on-prem lab is not deployed</h2>
+      <p class="hint">This tab shows a workload on a machine with no Azure identity and no Entra secret: SPIRE attests the host by its
+        TPM and the process by uid, binary and systemd unit, and Entra accepts the resulting JWT-SVID as the credential of a
+        dedicated blueprint. Deploy it first (<a href="https://github.com/TheUniquePaulSmith/app-agent-identity/blob/main/docs/spiffe-onprem.md" target="_blank" rel="noopener">docs/spiffe-onprem.md</a>):</p>
+      <pre id="spf-commands" class="json"></pre>
+    </div>
+
+    <div id="spf-main" hidden>
+      <div class="card">
+        <h2>On-prem workload <span class="tag">viewer only</span></h2>
+        <p class="hint">Nothing on this page runs here. Each button opens one SSH connection to the lab and shows what the machines
+          report. The workload runs on the on-prem host, inside its systemd unit, where SPIRE attests it. This host application and
+          its client secrets take no part in the flow.</p>
+        <div class="row">
+          <button id="spf-run" class="btn">Run the workload on the on-prem host</button>
+          <button id="spf-run-other" class="btn warn">Ask for another blueprint's agent (must fail)</button>
+          <button id="spf-negative" class="btn secondary">Negative tests on the host</button>
+          <button id="spf-server" class="btn secondary">SPIRE server state</button>
+          <button id="spf-issuer" class="btn secondary">Issuer: what Entra reads</button>
+        </div>
+        <p id="spf-status" class="hint">Idle.</p>
+      </div>
+
+      <div class="grid two">
+        <div class="card">
+          <h2>Identity stack</h2>
+          <table class="kv">
+            <tr><th>Blueprint (governance, credential boundary)</th><td><span id="spf-blueprint">—</span><br><span class="hint">no secret, no certificate, one federated credential ·
+              <a id="spf-blueprint-link" href="#" target="_blank" rel="noopener">check in the Entra admin center</a></span></td></tr>
+            <tr><th>Agent identity (what the API authorizes)</th><td id="spf-agent">—</td></tr>
+            <tr><th>SPIFFE ID (which running workload)</th><td id="spf-spiffe-id">—</td></tr>
+            <tr><th>Issuer (federated credential <code>issuer</code>)</th><td id="spf-issuer-url">—</td></tr>
+            <tr><th>Audience (federated credential <code>audiences</code>)</th><td>api://AzureADTokenExchange</td></tr>
+            <tr><th>Claims API the workload calls</th><td id="spf-api">—</td></tr>
+          </table>
+        </div>
+        <div class="card">
+          <h2>What the on-prem host is <span class="tag">from the last run</span></h2>
+          <table class="kv">
+            <tr><th>Host</th><td id="spf-host">—</td></tr>
+            <tr><th>TPM endorsement key hash (node attestation)</th><td id="spf-ek">—</td></tr>
+            <tr><th>SPIRE agent</th><td id="spf-agent-health">—</td></tr>
+            <tr><th>Workload uid</th><td id="spf-uid">—</td></tr>
+            <tr><th>Workload binary</th><td id="spf-binary">—</td></tr>
+            <tr><th>Workload systemd unit</th><td id="spf-unit">—</td></tr>
+            <tr><th>Azure managed identity</th><td id="spf-mi">—</td></tr>
+          </table>
+          <p class="hint">uid, binary and unit are the selectors of the SPIRE registration entry: a process that differs in any of them gets no SVID.</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Run <span id="spf-result" class="tag">not run yet</span></h2>
+        <div id="spf-steps"><p class="hint">Run the workload to see each step it took.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Raw tokens <span class="tag">demo only</span></h2>
+        <p class="hint">The three tokens of the last run, exactly as the workload held them. They are short-lived (the SVID 5 minutes).
+          A real workload must never log or return its tokens.</p>
+        <div id="spf-tokens"><p class="hint">No tokens yet.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Same token shape, different proof</h2>
+        <p class="hint">What the Claims API sees for this workload, next to scenario 3 on the <em>Application runtime</em> tab. The resource cannot tell
+          how the blueprint authenticated.</p>
+        <table class="kv" id="spf-compare">
+          <tr><th></th><th>On-prem workload (this tab)</th><th>Scenario 3 (shared blueprint)</th></tr>
+          <tr><th>Blueprint credential</th><td>JWT-SVID from SPIRE, through a federated credential</td><td>client secret in <code>appsettings.json</code></td></tr>
+          <tr><th>Where the credential lives</th><td>nowhere: minted per request, valid 5 minutes</td><td>on disk, valid for months</td></tr>
+          <tr><th><code>azp</code> (actor)</th><td id="spf-cmp-azp">—</td><td id="spf-cmp-azp-shared">—</td></tr>
+          <tr><th><code>xms_par_app_azp</code> (blueprint)</th><td id="spf-cmp-bp">—</td><td id="spf-cmp-bp-shared">—</td></tr>
+          <tr><th><code>roles</code></th><td id="spf-cmp-roles">—</td><td>Claims.Analyze.All</td></tr>
+          <tr><th><code>idtyp</code></th><td id="spf-cmp-idtyp">—</td><td>app</td></tr>
+        </table>
+        <p class="hint">Left column: claims of the last run's access token. Right column: ids from this app's configuration.</p>
+      </div>
+
+      <div class="card" id="spf-extra-card" hidden>
+        <h2 id="spf-extra-title"></h2>
+        <div id="spf-extra"></div>
+      </div>
+    </div>
+  </section>
+
   <footer class="site-footer">
     Independent proof of concept. Not affiliated with or supported by Microsoft. MIT licensed.
   </footer>
 
   <script src="app.js"></script>
   <script src="gateway.js"></script>
+  <script src="spiffe.js"></script>
 </body>
 </html>

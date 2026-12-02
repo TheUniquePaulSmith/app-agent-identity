@@ -73,7 +73,8 @@ stay local; tool calls go out to Azure. Web UI tab: *Local LLM & Gateway MCP*. D
 
 ### On-prem workload lab (SPIFFE/SPIRE + TPM)
 
-A third, optional piece with no tab in the web UI: two Azure VMs, deployed by
+A third, optional piece: two Azure VMs. The web UI tab *On-prem workload (SPIFFE)* only views it
+(runs the workload on the VM over SSH and shows each step and its raw tokens). Deployed by
 `Configure/Deploy-SpiffeLab.ps1`. Details: [On-prem workload](docs/spiffe-onprem.md).
 
 | Piece | Path | Runs on | Role |

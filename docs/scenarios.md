@@ -55,7 +55,7 @@ Three things to point at when presenting:
 - **The MCP server is a resource, not a relay.** It holds its own permissions, decides on them
   first, and never forwards the token it received, so the Claims API sees the MCP server as actor.
 
-**C. On-prem workload: SPIFFE/SPIRE + TPM → Entra → Claims API** (optional lab, no UI tab; [details](spiffe-onprem.md))
+**C. On-prem workload: SPIFFE/SPIRE + TPM → Entra → Claims API** (optional lab; UI tab *On-prem workload (SPIFFE)* views it; [details](spiffe-onprem.md))
 
 | Run | Identity in the token | Blueprint credential | Permission needed | Result |
 | --- | --- | --- | --- | --- |
