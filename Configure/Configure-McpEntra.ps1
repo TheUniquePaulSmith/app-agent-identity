@@ -54,6 +54,7 @@ $mcpConfigPath = Join-Path $root "claims-mcp/config.json"
 . (Join-Path $PSScriptRoot "GatewayConfigFiles.ps1")
 
 $TenantId        = Resolve-Setting $TenantId        "TenantId"        $appsPath "HostApplication:TenantId", "AgentBlueprint:TenantId"
+$TenantId        = Resolve-TenantGuid $TenantId   # claims-mcp compares TENANT_ID with the token's iss
 $ClaimsApiAppId  = Resolve-Setting $ClaimsApiAppId  "ClaimsApiAppId"  $appsPath "DownstreamApis:ClaimsApiAsAgent:Scopes:0"
 $HostAppId       = Resolve-Setting $HostAppId       "HostAppId"       $appsPath "HostApplication:ClientId"
 # Optional: before Configure-Entra.ps1 -TestAgents has created Agent1 there is no agent to grant yet.

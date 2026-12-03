@@ -101,6 +101,19 @@ function Set-JsonConfig([string] $Path, [hashtable] $Values) {
     Set-Content -Path $Path -Value ($config | ConvertTo-Json -Depth 5)
 }
 
+# The Node apps compare TENANT_ID exactly with a token's iss and tid, which always carry the tenant
+# GUID. appsettings.json may hold the tenant's domain (Microsoft.Identity.Web accepts either), so this
+# resolves a domain to its GUID from the tenant's OpenID metadata. Returns the GUID in lowercase.
+function Resolve-TenantGuid([string] $Tenant) {
+    if ($Tenant -notmatch '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') {
+        $oidc = Invoke-RestMethod "https://login.microsoftonline.com/$Tenant/v2.0/.well-known/openid-configuration"
+        if ($oidc.issuer -notmatch '/([0-9a-fA-F-]{36})/v2\.0$') { throw "Could not resolve tenant '$Tenant' to its id (issuer: $($oidc.issuer))." }
+        Write-Host "Tenant $Tenant resolved to $($Matches[1])"
+        $Tenant = $Matches[1]
+    }
+    $Tenant.ToLower()
+}
+
 # No tenant or object id is hard-coded in these scripts. Returns $Value when the caller passed it;
 # otherwise the first configured value among $Keys ("Section:Key", array indexes allowed) in
 # appsettings.json; otherwise stops and names the missing parameter.
