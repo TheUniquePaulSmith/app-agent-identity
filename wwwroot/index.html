@@ -323,8 +323,8 @@
   <section id="tab-spiffe" class="tab">
     <div class="card" id="spf-missing" hidden>
       <h2>The on-prem lab is not deployed</h2>
-      <p class="hint">This tab shows a workload on a machine with no Azure identity and no Entra secret: SPIRE attests the host by its
-        TPM and the process by uid, binary and systemd unit, and Entra accepts the resulting JWT-SVID as the credential of a
+      <p class="hint">This tab shows a workload on a machine with no Azure identity and no Entra secret: SPIRE attests each host by a
+        TPM-bound DevID certificate from the lab CA and the process by user, binary and systemd unit, and Entra accepts the resulting JWT-SVID as the credential of a
         dedicated blueprint. Deploy it first (<a href="https://github.com/TheUniquePaulSmith/app-agent-identity/blob/main/docs/spiffe-onprem.md" target="_blank" rel="noopener">docs/spiffe-onprem.md</a>):</p>
       <pre id="spf-commands" class="json"></pre>
     </div>
@@ -333,10 +333,12 @@
       <div class="card">
         <h2>On-prem workload <span class="tag">viewer only</span></h2>
         <p class="hint">Nothing on this page runs here. Each button opens one SSH connection to the lab and shows what the machines
-          report. The workload runs on the on-prem host, inside its systemd unit, where SPIRE attests it. This host application and
-          its client secrets take no part in the flow.</p>
+          report. The workload runs on an on-prem host, inside its systemd unit, where SPIRE attests it. Every host with the
+          same role runs the same workload identity. This host application and its client secrets take no part in the flow.</p>
         <div class="row">
-          <button id="spf-run" class="btn">Run the workload on the on-prem host</button>
+          <label for="spf-host-pick">On-prem host</label>
+          <select id="spf-host-pick"></select>
+          <button id="spf-run" class="btn">Run the workload on this host</button>
           <button id="spf-run-other" class="btn warn">Ask for another blueprint's agent (must fail)</button>
           <button id="spf-negative" class="btn secondary">Negative tests on the host</button>
           <button id="spf-server" class="btn secondary">SPIRE server state</button>
@@ -355,6 +357,7 @@
             <tr><th>SPIFFE ID (which running workload)</th><td id="spf-spiffe-id">—</td></tr>
             <tr><th>Issuer (federated credential <code>issuer</code>)</th><td id="spf-issuer-url">—</td></tr>
             <tr><th>Audience (federated credential <code>audiences</code>)</th><td>api://AzureADTokenExchange</td></tr>
+            <tr><th>Node alias (hosts with this role)</th><td id="spf-alias">—</td></tr>
             <tr><th>Claims API the workload calls</th><td id="spf-api">—</td></tr>
           </table>
         </div>
@@ -362,14 +365,17 @@
           <h2>What the on-prem host is <span class="tag">from the last run</span></h2>
           <table class="kv">
             <tr><th>Host</th><td id="spf-host">—</td></tr>
-            <tr><th>TPM endorsement key hash (node attestation)</th><td id="spf-ek">—</td></tr>
+            <tr><th>DevID subject (role in OU)</th><td id="spf-devid-subject">—</td></tr>
+            <tr><th>DevID issuer · expires</th><td id="spf-devid-issuer">—</td></tr>
+            <tr><th>DevID SHA-1 (agent ID suffix)</th><td id="spf-devid-sha1">—</td></tr>
             <tr><th>SPIRE agent</th><td id="spf-agent-health">—</td></tr>
             <tr><th>Workload uid</th><td id="spf-uid">—</td></tr>
             <tr><th>Workload binary</th><td id="spf-binary">—</td></tr>
             <tr><th>Workload systemd unit</th><td id="spf-unit">—</td></tr>
             <tr><th>Azure managed identity</th><td id="spf-mi">—</td></tr>
           </table>
-          <p class="hint">uid, binary and unit are the selectors of the SPIRE registration entry: a process that differs in any of them gets no SVID.</p>
+          <p class="hint">The DevID key never leaves the host's TPM; its certificate's OU is the node alias selector. User, binary and unit
+            are the selectors of the workload entry: a process that differs in any of them gets no SVID.</p>
         </div>
       </div>
 

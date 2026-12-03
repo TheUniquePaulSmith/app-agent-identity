@@ -134,6 +134,19 @@ test("claims-api (PEP 3): MCP server is a trusted intermediary, record forbids s
   assert.equal(r.context.resource.source, "pep");
 });
 
+test("claims-api (PEP 3): an agent calling directly with Claims.Analyze.All (on-prem SPIFFE workload)", async () => {
+  const onprem = agent(["Claims.Analyze.All"]); // GW_AGENT: registered, autonomous limit 10,000
+  await expectDecision(true, "agent-direct-analyze", onprem, "analyze_claim", claim("CLAIM-1001"), { pep: "claims-api" });
+  await expectDecision(true, "agent-direct-analyze", onprem, "get_claim_evidence", claim("CLAIM-1001"), { pep: "claims-api" });
+  // Only at the Claims API, only for analyze, and every forbid still applies.
+  await expectDecision(false, null, onprem, "analyze_claim", claim("CLAIM-1001"), { pep: "claims-mcp" });
+  await expectDecision(false, null, onprem, "archive_claim", claim("CLAIM-1001"), { pep: "claims-api" });
+  await expectDecision(false, null, agent(["Claims.Archive.All"]), "analyze_claim", claim("CLAIM-1001"), { pep: "claims-api" });
+  await expectDecision(false, "agent-autonomous-limit", onprem, "analyze_claim", claim("CLAIM-1005"), { pep: "claims-api" });
+  await expectDecision(false, "no-agent-on-litigation-hold", onprem, "analyze_claim", claim("CLAIM-1003"), { pep: "claims-api" });
+  await expectDecision(false, "agent-must-be-registered", agent(["Claims.Analyze.All"], OLD_AGENT), "analyze_claim", claim("CLAIM-1001"), { pep: "claims-api" });
+});
+
 test("tools/list filtering against the MCP server resource", async () => {
   const a = agent(["Mcp.Analyze.All"]);
   await expectDecision(true, null, a, "analyze_claim", mcpServer);

@@ -1,26 +1,32 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-    Runs the checks and negative tests of the SPIFFE/SPIRE + TPM lab (docs/spiffe-onprem.md, 10G)
-    against the deployed lab and prints PASS / FAIL per check.
+    Runs the checks and negative tests of the SPIFFE/SPIRE + TPM DevID lab (docs/spiffe-onprem.md,
+    10G) against the deployed lab and prints PASS / FAIL per check.
 
 .DESCRIPTION
     Needs the lab deployed (Configure/Deploy-SpiffeLab.ps1) and configured
-    (Configure/Configure-SpiffeEntra.ps1 -WriteConfig). Reads Configure/spiffe-lab.local.json and
-    the lab-only ssh config it points to. Nothing is changed in Entra.
+    (Configure/Configure-SpiffeEntra.ps1 -WriteConfig -RegisterPdp). Reads
+    Configure/spiffe-lab.local.json and the lab-only ssh config it points to.
 
-      P1  the issuer serves the discovery document and RSA keys
-      P2  the on-prem host is attested by its TPM
-      P3  the workload run passes (analyze 200, archive 403) and prints no raw token
-      P4  the on-prem host has no managed identity
-      N1  another uid gets no SVID
-      N2  the right uid with another binary gets no SVID
-      N3  the right uid and binary outside the systemd unit get no SVID
-      N4  an SVID for a SPIFFE ID without a federated credential is refused by Entra
-      N5  asking for an agent identity of another blueprint is refused by Entra
+      P1   the issuer serves the discovery document and RSA keys
+      P2   every on-prem host is attested by its TPM-bound DevID (tpm_devid)
+      P2b  the workload entry hangs off the node alias, not off a host
+      P3.n the workload run on host n passes (analyze 200, archive 403 from the hosted Claims API)
+           and prints no raw token
+      P5   every host got the SAME SPIFFE ID: identity follows the workload, not the host
+      P4.n host n has no managed identity
+      N1.n another user gets no SVID
+      N2.n the right user with another binary gets no SVID
+      N3.n the right user and binary outside the systemd unit get no SVID
+      N4   an SVID for a SPIFFE ID without a federated credential is refused by Entra
+      N5   asking for an agent identity of another blueprint is refused by Entra
 
-    -IncludeDisruptive adds N6: un-enroll the host's TPM, show that attestation is refused, then
-    enroll it again and re-run the workload. It interrupts the lab for about two minutes.
+    -IncludeDisruptive adds, on the LAST host (a few minutes; everything is restored):
+      N6   revoke its DevID and ban its agent: it can no longer attest, the other hosts still pass
+      N7   re-provision it with another role: it attests, but gets no claims identity
+      N8   remove the agent from the PDP registry: the hosted Claims API refuses analyze
+           (agent-must-be-registered). Needs GatewayMcp:* in appsettings.json.
 
 .EXAMPLE
     .\Tests\Invoke-SpiffeLabTests.ps1 -IncludeDisruptive
@@ -36,24 +42,28 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 $root    = Split-Path -Parent $PSScriptRoot
 $labPath = Join-Path $root "Configure/spiffe-lab.local.json"
+$deploy  = Join-Path $root "Configure/Deploy-SpiffeLab.ps1"
+$appsPath = Join-Path $root "appsettings.json"
 if (-not (Test-Path $labPath)) { throw "No Configure/spiffe-lab.local.json: deploy the lab first (Configure/Deploy-SpiffeLab.ps1)." }
 $lab = Get-Content $labPath -Raw | ConvertFrom-Json
 $sshConfig = $lab.sshConfig
+$hosts = @($lab.hosts)
+. (Join-Path $root "Configure/GatewayConfigFiles.ps1")
 if (-not $OtherBlueprintAgentId) {
-    $OtherBlueprintAgentId = (Get-Content (Join-Path $root "appsettings.json") -Raw | ConvertFrom-Json).AgentIdentity.ClientId
+    $OtherBlueprintAgentId = (Read-JsonWithComments $appsPath)["AgentIdentity"]["ClientId"]
 }
 
 $results = [System.Collections.Generic.List[object]]::new()
 function Add-Result([string] $Id, [string] $Check, [bool] $Passed, [string] $Detail) {
     $results.Add([pscustomobject]@{ Id = $Id; Check = $Check; Result = $(if ($Passed) { "PASS" } else { "FAIL" }); Detail = $Detail })
-    Write-Host ("{0,-3} {1,-4} {2}" -f $Id, $(if ($Passed) { "PASS" } else { "FAIL" }), $Check) -ForegroundColor $(if ($Passed) { "Green" } else { "Red" })
-    if ($Detail) { Write-Host "         $Detail" -ForegroundColor DarkGray }
+    Write-Host ("{0,-5} {1,-4} {2}" -f $Id, $(if ($Passed) { "PASS" } else { "FAIL" }), $Check) -ForegroundColor $(if ($Passed) { "Green" } else { "Red" })
+    if ($Detail) { Write-Host "           $Detail" -ForegroundColor DarkGray }
 }
 # Ids are the reader's own; keep them out of pasted output anyway.
 function Hide-Ids([string] $Text) { $Text -replace '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', '<id>' }
 
-# Runs a bash script as root on a lab VM (one SSH connection per call). ssh exits 255 when it could
-# not connect; some networks drop SSH for a few minutes after several connections, so retry those.
+# Runs a bash script as root on a lab VM (ONE SSH session per call). ssh exits 255 when it could not
+# connect; some networks drop SSH for a few minutes after several connections, so retry those.
 function Invoke-Remote([string] $Target, [string] $Script) {
     for ($i = 0; ; $i++) {
         $out = $Script | ssh -F $sshConfig -o ConnectTimeout=20 $Target "tr -d '\r' | sudo bash -s" 2>&1 | ForEach-Object { "$_" }
@@ -69,6 +79,7 @@ function Get-Marks([string] $Text) {
     foreach ($m in [regex]::Matches($Text, '(?m)^##(\w+) ?(.*)$')) { $marks[$m.Groups[1].Value] = $m.Groups[2].Value.Trim() }
     return $marks
 }
+function Invoke-Deploy([hashtable] $Arguments) { & $deploy @Arguments -Confirm:$false *>&1 | Out-Null }
 
 $preamble = @'
 A=/opt/spire/bin/spire-agent; SS=/opt/spire/bin/spire-server
@@ -76,6 +87,18 @@ ASOCK=/run/spire/agent/public/api.sock; SSOCK=/run/spire/server/private/api.sock
 AUD=api://AzureADTokenExchange
 run_workload() { T=$(date +%s); timeout 90 systemctl start claims-agent-spiffe >/dev/null 2>&1; journalctl -u claims-agent-spiffe --since "@$T" -o cat --no-pager; }
 '@
+# A host whose agent just restarted syncs its entries every 5 s: give it 20 s before the run.
+$settleScript = "sleep 20"
+# One workload run on a host: result line, raw-token count, SPIFFE ID it got.
+$runScript = $preamble + @'
+
+OUT=$(run_workload)
+echo "##RESULT $(echo "$OUT" | grep RESULT | head -1)"
+echo "##TOKENS $(echo "$OUT" | grep -c -E 'eyJ[A-Za-z0-9_-]{20,}\.')"
+echo "##SUB $(echo "$OUT" | grep -o 'spiffe://[^ "]*/agents/[a-z0-9-]*' | head -1)"
+echo "##DENY $(echo "$OUT" | grep -i -m1 -E 'policy|reason|403' | cut -c1-200)"
+'@
+$alias = "spiffe://$($lab.trustDomain)/nodes/$(if ($lab.PSObject.Properties['role']) { $lab.role } else { 'claims-agent-hosts' })"
 
 # --- P1: the issuer, from this machine ---------------------------------------------------------
 try {
@@ -87,41 +110,60 @@ try {
     Add-Result "P1" "issuer serves the discovery document and RSA keys" $ok "$($keys.Count) key(s) at $($lab.issuerUrl)/keys"
 } catch { Add-Result "P1" "issuer serves the discovery document and RSA keys" $false "$_" }
 
-# --- P2: TPM attestation, on VM1 ---------------------------------------------------------------
-$agents = Invoke-Remote "poc-spire" ($preamble + "`n" + '$SS agent list -socketPath $SSOCK')
-$agentId = [regex]::Match($agents, 'spiffe://\S+/spire/agent/tpm/[0-9a-f]{64}').Value
-Add-Result "P2" "on-prem host is attested by its TPM" ([bool]$agentId -and $agents -match 'Attestation type\s*:\s*tpm') $agentId
+# --- P2, P2b: on VM1 ---------------------------------------------------------------------------
+$server = Invoke-Remote "poc-spire" ($preamble + @'
 
-# --- P3, P4, N1, N2, N3, N5: on the on-prem host -----------------------------------------------
-$onprem = Invoke-Remote "poc-onprem" ($preamble + @'
+$SS agent list -socketPath $SSOCK
+echo "##PARENT $($SS entry show -socketPath $SSOCK -spiffeID spiffe://__TD__/agents/claims-onprem | awk -F': ' '/^Parent ID/ {print $2; exit}')"
+'@.Replace("__TD__", $lab.trustDomain))
+$agentIds = @([regex]::Matches($server, 'spiffe://\S+/spire/agent/tpm_devid/[0-9a-f]{40}') | ForEach-Object Value | Select-Object -Unique)
+Add-Result "P2" "every on-prem host is attested by its TPM DevID" ($agentIds.Count -ge $hosts.Count) "$($agentIds.Count) tpm_devid agent(s) for $($hosts.Count) host(s)"
+$m = Get-Marks $server
+Add-Result "P2b" "the workload entry hangs off the node alias, not a host" ($m["PARENT"] -eq $alias) "parent: $($m["PARENT"])"
 
-OUT=$(run_workload)
-echo "##P3 $(echo "$OUT" | grep RESULT | head -1)"
-echo "##P3TOKENS $(echo "$OUT" | grep -c -E 'eyJ[A-Za-z0-9_-]{20,}\.')"
+# --- per host: P3, P4, N1, N2, N3 (N5 on the first host) ---------------------------------------
+$subs = @()
+for ($n = 1; $n -le $hosts.Count; $n++) {
+    $h = $hosts[$n - 1]
+    $script = $runScript + @'
+
 echo "##P4 $(curl -s -o /dev/null -m 10 -w '%{http_code}' -H Metadata:true 'http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https://management.azure.com/')"
 echo "##N1 $(sudo -u nobody $A api fetch jwt -audience $AUD -socketPath $ASOCK -timeout 5s 2>&1 | head -1)"
 echo "##N2 $(sudo -u svc-claims-agent $A api fetch jwt -audience $AUD -socketPath $ASOCK -timeout 5s 2>&1 | head -1)"
 echo "##N3 $(cd /opt/claims-agent-spiffe && sudo -u svc-claims-agent env SPIFFE_ENDPOINT_SOCKET=unix://$ASOCK /opt/node/bin/node agent.mjs 2>&1 | grep -i -m1 'no identity' | cut -c1-120)"
+'@
+    if ($n -eq 1) {
+        $script += @'
+
 D=/run/systemd/system/claims-agent-spiffe.service.d; mkdir -p $D
 printf '[Service]\nExecStart=\nExecStart=/opt/node/bin/node /opt/claims-agent-spiffe/agent.mjs --fmi-path __OTHER__\n' > $D/n5.conf
 systemctl daemon-reload; OUT=$(run_workload); rm -rf $D; systemctl daemon-reload
 echo "##N5 $(echo "$OUT" | grep -E 'FAILED|error_codes' | tr '\n' ' ' | cut -c1-260)"
-'@.Replace("__OTHER__", $OtherBlueprintAgentId))
-$m = Get-Marks $onprem
-Add-Result "P3" "workload run: analyze 200, archive 403, no raw token printed" (($m["P3"] -match 'RESULT: PASS') -and $m["P3TOKENS"] -eq "0") $m["P3"]
-Add-Result "P4" "on-prem host has no managed identity (IMDS answers 400)" ($m["P4"] -eq "400") "HTTP $($m["P4"])"
-Add-Result "N1" "another uid gets no SVID" ($m["N1"] -match 'no identity issued') $m["N1"]
-Add-Result "N2" "right uid, another binary: no SVID" ($m["N2"] -match 'no identity issued') $m["N2"]
-Add-Result "N3" "right uid and binary, outside the systemd unit: no SVID" ($m["N3"] -match 'no identity issued') $m["N3"]
-Add-Result "N5" "agent identity of another blueprint is refused by Entra (token request 2)" ($m["N5"] -match 'Token request 2.*FAILED' -and $m["N5"] -match '7002134') (Hide-Ids $m["N5"])
+'@.Replace("__OTHER__", $OtherBlueprintAgentId)
+    }
+    $m = Get-Marks (Invoke-Remote $h.target $script)
+    $subs += $m["SUB"]
+    Add-Result "P3.$n" "$($h.name): workload run passes against the hosted Claims API, no raw token" (($m["RESULT"] -match 'RESULT: PASS') -and $m["TOKENS"] -eq "0") "$($m["RESULT"]) $($m["DENY"])"
+    Add-Result "P4.$n" "$($h.name): no managed identity (IMDS answers 400)" ($m["P4"] -eq "400") "HTTP $($m["P4"])"
+    Add-Result "N1.$n" "$($h.name): another user gets no SVID" ($m["N1"] -match 'no identity issued') $m["N1"]
+    Add-Result "N2.$n" "$($h.name): right user, another binary: no SVID" ($m["N2"] -match 'no identity issued') $m["N2"]
+    Add-Result "N3.$n" "$($h.name): right user and binary, outside the systemd unit: no SVID" ($m["N3"] -match 'no identity issued') $m["N3"]
+    if ($n -eq 1) {
+        $n5 = Hide-Ids $m["N5"]
+        if ($m["N5"] -match '700016') { $n5 = "AgentIdentity:ClientId does not exist in this tenant (AADSTS700016): run Configure\Configure-Entra.ps1 -TestAgents, or pass -OtherBlueprintAgentId" }
+        Add-Result "N5" "agent identity of another blueprint is refused by Entra (token request 2)" ($m["N5"] -match 'Token request 2.*FAILED' -and $m["N5"] -match '7002134') $n5
+    }
+}
+$distinct = @($subs | Where-Object { $_ } | Select-Object -Unique)
+Add-Result "P5" "every host got the same workload identity" ($distinct.Count -eq 1 -and @($subs | Where-Object { $_ }).Count -eq $hosts.Count) ($distinct -join ", ")
 
 # --- N4: a SPIFFE ID that has no federated credential ------------------------------------------
-# A second registration entry for uid nobody; SPIRE issues its SVID, Entra must not accept it.
+# A second registration entry under the same node alias, for user nobody. SPIRE issues its SVID;
+# Entra must not accept it.
 $unfederated = "spiffe://$($lab.trustDomain)/agents/not-federated"
-if ($agentId) {
-    Invoke-Remote "poc-spire" ($preamble + "`n" + "`$SS entry create -socketPath `$SSOCK -parentID '$agentId' -spiffeID '$unfederated' -selector unix:uid:65534 >/dev/null 2>&1; echo created") | Out-Null
-    try {
-        $n4 = Invoke-Remote "poc-onprem" ($preamble + @'
+Invoke-Remote "poc-spire" ($preamble + "`n" + "`$SS entry create -socketPath `$SSOCK -parentID '$alias' -spiffeID '$unfederated' -selector unix:user:nobody >/dev/null 2>&1; echo created") | Out-Null
+try {
+    $n4 = Invoke-Remote $hosts[0].target ($preamble + @'
 
 for i in $(seq 1 12); do
   OUT=$(sudo -u nobody $A api fetch jwt -audience $AUD -spiffeID __SPIFFE__ -socketPath $ASOCK -timeout 5s 2>&1)
@@ -138,43 +180,69 @@ R=$(curl -s -m 30 -X POST "https://login.microsoftonline.com/$(V TENANT_ID)/oaut
   --data-urlencode "client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer" --data-urlencode "client_assertion=$SVID")
 echo "##N4 $(echo "$R" | python3 -c "import json,sys; d=json.load(sys.stdin); print('token issued' if d.get('access_token') else 'refused: %s %s' % (d.get('error'), d.get('error_codes')))")"
 '@.Replace("__SPIFFE__", $unfederated))
-        $m = Get-Marks $n4
-        Add-Result "N4" "SVID without a federated credential is refused by Entra (token request 1)" ($m["N4SVID"] -eq "issued" -and $m["N4"] -match '^refused') "SPIRE: SVID $($m["N4SVID"]); Entra: $($m["N4"])"
-    }
-    finally {
-        Invoke-Remote "poc-spire" ($preamble + "`n" + "ID=`$(`$SS entry show -socketPath `$SSOCK -spiffeID '$unfederated' | awk '/^Entry ID/ {print `$4; exit}'); [ -z `"`$ID`" ] || `$SS entry delete -socketPath `$SSOCK -entryID `$ID >/dev/null") | Out-Null
-    }
+    $m = Get-Marks $n4
+    Add-Result "N4" "SVID without a federated credential is refused by Entra (token request 1)" ($m["N4SVID"] -eq "issued" -and $m["N4"] -match '^refused') "SPIRE: SVID $($m["N4SVID"]); Entra: $($m["N4"])"
 }
-else { Add-Result "N4" "SVID without a federated credential is refused by Entra" $false "skipped: no attested agent (P2)" }
+finally {
+    Invoke-Remote "poc-spire" ($preamble + "`n" + "ID=`$(`$SS entry show -socketPath `$SSOCK -spiffeID '$unfederated' | awk '/^Entry ID/ {print `$4; exit}'); [ -z `"`$ID`" ] || `$SS entry delete -socketPath `$SSOCK -entryID `$ID >/dev/null") | Out-Null
+}
 
-# --- N6 (disruptive): un-enroll the TPM, then restore ------------------------------------------
-if ($IncludeDisruptive -and $agentId) {
-    $identity = (Invoke-Remote "poc-onprem" "bash /opt/lab/spiffe/setup/setup-onprem-host.sh --print-identity").Trim().Split("`n")[-1].Trim()
-    $ekHash = $identity.Split(" ")[0]
-    if ($ekHash -notmatch '^[0-9a-f]{64}$') { throw "Could not read the on-prem host's identity: '$identity'" }
-    Invoke-Remote "poc-spire" "bash /opt/lab/spiffe/setup/enroll-node.sh unenroll $ekHash" | Out-Null
+# --- Disruptive: N6 revoke, N7 wrong role, N8 PDP registry (on the last host) ------------------
+if ($IncludeDisruptive) {
+    $last = $hosts.Count
+    $h = $hosts[$last - 1]
+    $check = $preamble + @'
+
+echo "##HEALTH $($A healthcheck -socketPath $ASOCK 2>&1 | head -1)"
+echo "##FETCH $(sudo -u svc-claims-agent $A api fetch jwt -audience $AUD -socketPath $ASOCK -timeout 5s 2>&1 | head -1)"
+OUT=$(run_workload); echo "##RUN $(echo "$OUT" | grep -c 'RESULT: PASS')"
+'@
+    # N6: revoke
+    Invoke-Deploy @{ RevokeHost = $last }
     try {
-        $n6 = Invoke-Remote "poc-onprem" ($preamble + @'
-
-systemctl restart spire-agent; sleep 20
-echo "##N6HEALTH $($A healthcheck -socketPath $ASOCK 2>&1 | head -1)"
-echo "##N6LOG $(journalctl -u spire-agent --since '-25s' --no-pager -o cat | grep -i -E 'attest|denied|permission' | tail -1 | cut -c1-220)"
-echo "##N6RUN $(run_workload | grep -c 'RESULT: PASS')"
-'@)
-        $m = Get-Marks $n6
-        Add-Result "N6" "un-enrolled TPM: attestation refused, no SVIDs" ($m["N6HEALTH"] -notmatch 'is healthy' -and $m["N6RUN"] -eq "0") $m["N6LOG"]
+        $m = Get-Marks (Invoke-Remote $h.target ("systemctl start spire-agent; sleep 20`n" + $check))
+        $other = if ($last -gt 1) { Get-Marks (Invoke-Remote $hosts[0].target $runScript) } else { @{ RESULT = "RESULT: PASS (single host)" } }
+        Add-Result "N6" "$($h.name) revoked: no attestation, no SVID; other hosts unaffected" ($m["HEALTH"] -notmatch 'is healthy' -and $m["RUN"] -eq "0" -and $other["RESULT"] -match 'RESULT: PASS') "$($h.name): $($m["HEALTH"]); $($hosts[0].name): $($other["RESULT"])"
     }
     finally {
-        Invoke-Remote "poc-spire" "bash /opt/lab/spiffe/setup/enroll-node.sh enroll $identity" | Out-Null
-        $restored = Invoke-Remote "poc-onprem" ($preamble + @'
-
-bash /opt/lab/spiffe/setup/setup-onprem-host.sh --start >/dev/null 2>&1
-for i in $(seq 1 12); do OUT=$(run_workload); echo "$OUT" | grep -q 'RESULT: PASS' && break; sleep 10; done
-echo "##RESTORED $(echo "$OUT" | grep RESULT | head -1)"
-'@)
-        $m = Get-Marks $restored
-        Add-Result "N6r" "TPM enrolled again: workload run passes" ($m["RESTORED"] -match 'RESULT: PASS') $m["RESTORED"]
+        Invoke-Deploy @{ ProvisionHost = $last }
+        $m = Get-Marks (Invoke-Remote $h.target ($settleScript + "`n" + $runScript))
+        Add-Result "N6r" "$($h.name) provisioned again: workload run passes" ($m["RESULT"] -match 'RESULT: PASS') $m["RESULT"]
     }
+
+    # N7: right TPM, right CA, wrong role
+    Invoke-Deploy @{ ProvisionHost = $last; Role = "billing-hosts" }
+    try {
+        $m = Get-Marks (Invoke-Remote $h.target $check)
+        Add-Result "N7" "$($h.name) with role billing-hosts: attested, but no claims identity" ($m["HEALTH"] -match 'is healthy' -and $m["FETCH"] -match 'no identity issued' -and $m["RUN"] -eq "0") "$($m["HEALTH"]); $($m["FETCH"])"
+    }
+    finally {
+        Invoke-Deploy @{ ProvisionHost = $last }
+        $m = Get-Marks (Invoke-Remote $h.target ($settleScript + "`n" + $runScript))
+        Add-Result "N7r" "$($h.name) back to claims-agent-hosts: workload run passes" ($m["RESULT"] -match 'RESULT: PASS') $m["RESULT"]
+    }
+
+    # N8: the PDP still decides. Remove the agent's registry row; the hosted API must refuse.
+    $table = Get-PdpTable $appsPath
+    $config = Get-Content (Join-Path $root "claims-agent-spiffe/config.json") -Raw | ConvertFrom-Json
+    if ($table) {
+        $agentId = $config.AGENT_IDENTITY_CLIENT_ID.ToLower()
+        $row = Get-PdpEntity $table "agent" $agentId
+        $gw = (Read-JsonWithComments $appsPath)["GatewayMcp"]
+        $reload = { try { Invoke-RestMethod -Method Post -Uri "$($gw["PdpUrl"].TrimEnd('/'))/admin/reload" -Headers @{ "x-pdp-key" = $gw["InternalKey"] } | Out-Null } catch { Start-Sleep -Seconds 35 } }
+        Remove-PdpEntity $table "agent" $agentId | Out-Null; & $reload
+        try {
+            $m = Get-Marks (Invoke-Remote $hosts[0].target $runScript)
+            Add-Result "N8" "agent removed from the PDP registry: hosted Claims API refuses analyze" ($m["RESULT"] -notmatch 'RESULT: PASS' -and "$($m["RESULT"]) $($m["DENY"])" -match '403|registered') "$($m["RESULT"]) $($m["DENY"])"
+        }
+        finally {
+            if ($row) {
+                Set-PdpEntity $table "agent" $agentId @{ displayName = $row.displayName; blueprint = $row.blueprint; autonomousLimit = [int] $row.autonomousLimit } | Out-Null
+                & $reload
+            }
+        }
+    }
+    else { Add-Result "N8" "agent removed from the PDP registry: hosted Claims API refuses analyze" $false "skipped: GatewayMcp:StorageConnectionString not set" }
 }
 
 $failed = @($results | Where-Object Result -eq "FAIL")

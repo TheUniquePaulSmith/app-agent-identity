@@ -29,7 +29,7 @@ logic is stubbed). Bearer tokens are handed out through a browser endpoint.
 - **Per-call authorization and a kill switch** (optional, in Azure): API Management, an AuthZEN
   + Cedar PDP, and an Event Grid driven kill list.
 - **A blueprint with no secret, for a workload outside Azure** (optional lab): SPIFFE/SPIRE attests
-  the host by its TPM and the process by uid and unit, and Entra accepts the resulting JWT-SVID as
+  each host by a TPM-bound DevID certificate and the process by user and unit, and Entra accepts the resulting JWT-SVID as
   the blueprint's credential.
 
 The six direct scenarios, the four agent-loop chat modes and the permissions behind each are on
@@ -73,15 +73,16 @@ stay local; tool calls go out to Azure. Web UI tab: *Local LLM & Gateway MCP*. D
 
 ### On-prem workload lab (SPIFFE/SPIRE + TPM)
 
-A third, optional piece: two Azure VMs. The web UI tab *On-prem workload (SPIFFE)* only views it
-(runs the workload on the VM over SSH and shows each step and its raw tokens). Deployed by
+A third, optional piece: four Azure VMs. The web UI tab *On-prem workload (SPIFFE)* only views it
+(runs the workload on an on-prem host over SSH and shows each step and its raw tokens). Deployed by
 `Configure/Deploy-SpiffeLab.ps1`. Details: [On-prem workload](docs/spiffe-onprem.md).
 
 | Piece | Path | Runs on | Role |
 | --- | --- | --- | --- |
-| SPIRE server + TPM node attestor | `spiffe/` | VM1 | Private CA; attests the on-prem host by its TPM; signs SVIDs; publishes its public keys |
+| SPIRE server (`tpm_devid` attestor) | `spiffe/` | VM1 | Private CA; attests each on-prem host by its TPM-bound DevID; groups hosts by role (node alias); signs SVIDs; publishes its public keys |
+| Internal CA | `spiffe/setup/` | VM3: no public IP | Issues a DevID certificate (`OU` = role) only after the host's TPM proves the key lives in it |
 | OIDC issuer | (deployed by Bicep) | Storage static website | The discovery document and key set Entra reads; no domain or certificate of your own |
-| SPIRE agent + agent workload | `spiffe/`, `claims-agent-spiffe/` | VM2: vTPM, no managed identity, no public IP | Gets a JWT-SVID, exchanges it at Entra for an agent identity token, calls the Claims API |
+| SPIRE agent + agent workload | `spiffe/`, `claims-agent-spiffe/` | `onprem1`, `onprem2`: vTPM, no managed identity, no public IP | Gets the same JWT-SVID on each host, exchanges it at Entra for an agent identity token, calls the hosted Claims API |
 | Secretless blueprint | `Configure/Configure-SpiffeEntra.ps1` | Entra | Dedicated blueprint whose only credential is a federated credential for one SPIFFE ID |
 
 ### How the two differ
@@ -184,6 +185,7 @@ take them as parameters, and the Node servers stop if theirs are missing.
 | [MCP server as an OAuth resource](docs/mcp-server.md) | Own registration, audience binding, no token passthrough, on-behalf-of |
 | [Local LLM & Gateway MCP](docs/gateway.md) | The Azure deployment: API Management, AuthZEN + Cedar PDP, kill switch |
 | [On-prem workload: SPIFFE/SPIRE + TPM](docs/spiffe-onprem.md) | A workload with no Azure identity: TPM node attestation, JWT-SVID, federated credential on a secretless blueprint |
+| [On-prem workload at scale](docs/spiffe-at-scale.md) | Managing these NHIs across many hosts: enrollment from inventory or DevID, node aliases, one blueprint per workload type, lifecycle, HA, audit |
 
 **Background and reference:**
 

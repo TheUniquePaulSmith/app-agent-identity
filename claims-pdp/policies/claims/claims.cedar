@@ -48,6 +48,22 @@ permit (
 )
 when { context.permissions.containsAny(["Mcp.Analyze", "Mcp.Analyze.All"]) };
 
+// An agent calling the Claims API directly (no MCP server in between) with the
+// application permission Entra granted it: the on-prem SPIFFE workload
+// (docs/spiffe-onprem.md). Every forbid still applies: registration, kill
+// switch, autonomous limit, litigation hold, archived claims.
+@id("agent-direct-analyze")
+@reason("Agents may analyze claims directly at the Claims API when Entra granted Claims.Analyze.All.")
+permit (
+  principal is Platform::Agent,
+  action in [Claims::Action::"analyze_claim", Claims::Action::"get_claim_evidence"],
+  resource
+)
+when {
+  context.pep == "claims-api" &&
+  context.permissions.contains("Claims.Analyze.All")
+};
+
 @id("host-archive")
 @reason("The host application may archive claims when Entra granted Mcp.Archive.")
 permit (

@@ -131,7 +131,7 @@ own, created by `Configure/Configure-SpiffeEntra.ps1`, not by `Configure-Entra.p
 
 | Agent | Blueprint | Entra permissions | PDP registry | What it shows |
 | --- | --- | --- | --- | --- |
-| POC Claims OnPrem Agent | POC Claims OnPrem Blueprint: no secret, no certificate, one federated credential for the SPIFFE ID `spiffe://<trust-domain>/agents/claims-onprem` | Claims API: `Claims.Analyze.All` (application) | not registered | A workload outside Azure authenticating as its blueprint with a TPM-rooted SPIRE JWT-SVID |
+| POC Claims OnPrem Agent | POC Claims OnPrem Blueprint: no secret, no certificate, one federated credential for the SPIFFE ID `spiffe://<trust-domain>/agents/claims-onprem` | Claims API: `Claims.Analyze.All` (application) | registered by `Configure-SpiffeEntra.ps1 -RegisterPdp`, autonomous limit 2,000 | A workload outside Azure, on any host with the right TPM-bound DevID, authenticating as its blueprint with a SPIRE JWT-SVID |
 
 It is kept apart from Agent1-4 on purpose: a federated credential lets its holder act as any agent
 identity of that blueprint.

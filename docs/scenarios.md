@@ -59,9 +59,9 @@ Three things to point at when presenting:
 
 | Run | Identity in the token | Blueprint credential | Permission needed | Result |
 | --- | --- | --- | --- | --- |
-| Workload on the on-prem host, analyze | `POC Claims OnPrem Agent` (app-only, `roles`) | a SPIRE JWT-SVID through a federated credential; the blueprint has no secret | `Claims.Analyze.All` | 200 |
+| Workload on either on-prem host, analyze (hosted Claims API) | `POC Claims OnPrem Agent` (app-only, `roles`) | a SPIRE JWT-SVID through a federated credential; the blueprint has no secret | `Claims.Analyze.All`, PDP `agent-direct-analyze` | 200 |
 | Same run, archive | same | same | `Claims.Archive.All`, not granted | 403 |
-| Another uid, binary or unit on that host | none: SPIRE issues no SVID | none | | refused before Entra is called |
+| Another user, binary or unit on that host, or a host whose DevID has another role | none: SPIRE issues no SVID | none | | refused before Entra is called |
 | Asking for an agent identity of the shared blueprint | none | the same JWT-SVID | | Entra refuses the second token request (`AADSTS7002134`) |
 
 It is scenario 3 with a different way of proving the blueprint: the Claims API sees the same kind of

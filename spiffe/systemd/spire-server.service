@@ -15,7 +15,7 @@ Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
 ProtectSystem=strict
-# The external TPM plugin talks to the server over a socket it creates in the temp directory.
+# A private /tmp for the server process.
 PrivateTmp=true
 ProtectHome=true
 

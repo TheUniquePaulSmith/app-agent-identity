@@ -49,7 +49,7 @@ Environment variables first, then `config.json` in this folder (git-ignored; cop
 | `BLUEPRINT_CLIENT_ID` | App (client) id of the agent identity blueprint that holds the federated credential. |
 | `AGENT_IDENTITY_CLIENT_ID` | App (client) id of the agent identity. |
 | `CLAIMS_API_SCOPE` | `api://<claims api client id>/.default`. |
-| `CLAIMS_API_URL` | Base URL of the Claims API. |
+| `CLAIMS_API_URL` | Base URL of the hosted Claims API (`claims-api-azure` App Service), which sends every call to the Cedar PDP. |
 | `SPIFFE_ENDPOINT_SOCKET` | Optional. `unix:///path` or `tcp://host:port`. Default `unix:///run/spire/agent/public/api.sock`. |
 | `EXPECTED_SPIFFE_ID` | Optional. When set, the SVID's `sub` must equal it. Leave empty to skip the check. |
 | `CLAIM_ID` | Optional. Claim to analyze and archive. Default `CLAIM-1001`. |

@@ -1,0 +1,27 @@
+{
+  "_comment": "SPIRE registration entries, kept as code. Applied by spiffe/setup/apply-registry.sh, which creates what is missing, recreates what changed and deletes any entry under /nodes/ or /agents/ that is not listed here. Names between double at-signs are filled from lab.env and versions.env.",
+  "nodeAliases": [
+    {
+      "spiffeId": "spiffe://@@TRUST_DOMAIN@@/nodes/claims-agent-hosts",
+      "_why": "Every host whose DevID certificate came from our DevID CA with role (OU) claims-agent-hosts. Host count does not matter.",
+      "selectors": [
+        "tpm_devid:issuer:cn:POC DevID CA",
+        "tpm_devid:subject:oid:2.5.4.11:claims-agent-hosts"
+      ]
+    }
+  ],
+  "workloads": [
+    {
+      "spiffeId": "spiffe://@@TRUST_DOMAIN@@/agents/claims-onprem",
+      "parentId": "spiffe://@@TRUST_DOMAIN@@/nodes/claims-agent-hosts",
+      "_why": "The claims agent: this user, running this Node binary, inside this systemd unit, on any host of that alias. Entra's federated credential trusts this SPIFFE ID.",
+      "selectors": [
+        "unix:user:svc-claims-agent",
+        "unix:path:@@NODE_PATH@@",
+        "systemd:id:claims-agent-spiffe.service"
+      ],
+      "x509SvidTtl": 3600,
+      "jwtSvidTtl": 300
+    }
+  ]
+}
