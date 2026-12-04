@@ -297,9 +297,10 @@ minutes and an Entra access token until it expires. For faster revocation, use t
 - **Lab shortcuts.** The SPIRE server uses SQLite and an on-disk key; one server, no high
   availability.
 
-How each of these would change for hundreds of hosts and many workload types (enrollment from
-inventory, one blueprint per workload type, lifecycle, high availability, hosts without a TPM, audit)
-is described in [On-prem workload at scale](spiffe-at-scale.md).
+The production design behind this lab (an enrollment authority that turns ownership plus TPM proof
+into a hardware-bound certificate, across many platforms; one blueprint per workload type;
+lifecycle, high availability, hosts without a TPM, audit) is described in
+[Workload identity at scale](spiffe-at-scale.md).
 
 ## 10J. The web UI tab
 
