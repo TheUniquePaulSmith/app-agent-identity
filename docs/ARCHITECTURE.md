@@ -615,9 +615,11 @@ with the one credential it owns.
 
 The optional lab in [On-prem workload](spiffe-onprem.md). The blueprint here has no secret: its only
 credential is a federated credential that trusts one SPIFFE ID. Two on-prem hosts stand in for
-machines outside Azure (no managed identity, no public IP). Each holds a TPM-bound DevID certificate
-from the lab CA VM; the workload's identity hangs off the node alias of their role, so both run the
-same SPIFFE ID. The diagram shows one host.
+machines outside Azure (no managed identity, no public IP), and a Linux VM on your own Hyper-V server
+can join as a real one. Each holds a TPM-bound DevID certificate from the lab CA VM, which issues it
+only to a host its source of record names (an Azure VM's `spiffeRole` tag, or a `hostregistry` table
+row keyed on the host's EK), with the role that record gives. The workload's identity hangs off the
+node alias of that role, so every host runs the same SPIFFE ID. The diagram shows one host.
 
 ```mermaid
 sequenceDiagram

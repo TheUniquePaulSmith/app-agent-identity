@@ -9,8 +9,9 @@ on a machine outside Azure.
 The workload proves what it is with [SPIFFE](https://spiffe.io/) instead, and the identity belongs to
 the **workload**, not to the host it happens to run on:
 
-1. An internal CA issues each trusted host a **DevID certificate** whose private key lives in the
-   host's **TPM** and cannot leave it. The certificate names the host's **role**.
+1. An internal CA issues a **DevID certificate** to each host that a **source of record** names as
+   ours. The certificate's private key lives in the host's **TPM** and cannot leave it, and the
+   certificate carries the **role** the record gives.
 2. The SPIRE agent proves to the SPIRE server that it holds that TPM-bound key (node attestation,
    `tpm_devid`). The server groups hosts by role into a **node alias**.
 3. On any host of that role, the SPIRE agent checks which **process** is asking (user, executable,
@@ -21,10 +22,11 @@ the **workload**, not to the host it happens to run on:
 5. The hosted Claims API sees an ordinary agent identity token, and its Cedar PDP decides as for any
    other agent.
 
-Adding a third host of the same role needs a DevID certificate and nothing else: no SPIRE entry, no
-Entra change. It is an optional lab. The web UI tab *On-prem workload (SPIFFE)* views it
-([10J](#10j-the-web-ui-tab)); nothing of it runs in the host application. It runs on four Azure VMs;
-two of them stand in for on-prem machines.
+Adding a third host of the same role needs a record and a DevID certificate, and nothing else: no
+SPIRE entry, no Entra change. It is an optional lab. The web UI tab *On-prem workload (SPIFFE)* views
+it ([10J](#10j-the-web-ui-tab)); nothing of it runs in the host application. It runs on four Azure
+VMs, two of which stand in for on-prem machines, and can add a real one: a Linux VM on your own
+Hyper-V server ([10F](#adding-a-hyper-v-host)).
 
 ## 10A. The identity stack
 
@@ -49,18 +51,22 @@ is the one line that joins them.
 | --- | --- | --- | --- |
 | SPIRE server | `spiffe/conf/server.conf.tmpl` | VM1 `spire` | Its own private CA; attests nodes with `tpm_devid`; signs SVIDs; publishes its public keys |
 | Registry as code | `spiffe/registry/entries.json`, `spiffe/setup/apply-registry.sh` | VM1 | The node alias and the workload entry; the script makes the server match the file |
-| Internal CA | `spiffe/setup/setup-ca.sh`, `spiffe/setup/devid-ca.sh` | VM3 `ca` | `POC DevID CA` issues DevID certificates after the TPM proofs; `POC vTPM EK CA` (see [10I](#10i-limitations)) |
+| Internal CA (enrollment authority) | `spiffe/setup/setup-ca.sh`, `spiffe/setup/devid-ca.sh` | VM3 `ca` | Looks the host up in the source of record, checks the TPM proofs, then `POC DevID CA` issues the DevID and `POC vTPM EK CA` the EK certificate (see [10I](#10i-limitations)) |
+| Source of record | (deployed by Bicep) | ARM tags; storage table `hostregistry` | Which hosts are ours, with which role ([10D](#the-source-of-record)) |
 | Issuer | (deployed by Bicep) | Storage static website | `/.well-known/openid-configuration` and `/keys`, the only things Entra reads |
-| SPIRE agent | `spiffe/conf/agent.conf.tmpl` | `onprem1`, `onprem2` | Attests itself with the TPM-bound DevID; attests each calling process; serves the Workload API on a Unix socket |
-| DevID tooling | `spiffe/setup/devid-host.sh` | `onprem1`, `onprem2` | Creates the DevID key in the TPM, answers the CA's challenge, installs the certificate |
-| Agent workload | `claims-agent-spiffe/` | `onprem1`, `onprem2` | Fetches the JWT-SVID, exchanges it at Entra, calls the hosted Claims API, prints a trace |
+| SPIRE agent | `spiffe/conf/agent.conf.tmpl` | `onprem1`, `onprem2` (and any registered host) | Attests itself with the TPM-bound DevID; attests each calling process; serves the Workload API on a Unix socket |
+| DevID tooling | `spiffe/setup/devid-host.sh` | every host | Creates the DevID key in the TPM, answers the CA's challenge, installs the certificate; `show-ek` prints the EK a registry row records |
+| Agent workload | `claims-agent-spiffe/` | every host | Fetches the JWT-SVID, exchanges it at Entra, calls the hosted Claims API, prints a trace |
+| Hyper-V host (optional) | `Configure/New-HyperVLabHost.ps1` | your Hyper-V server | Creates a Gen2 Linux VM with a virtual TPM over PowerShell remoting |
 | Claims API + PDP | `claims-api-azure/`, `claims-pdp/` ([section 9](gateway.md)) | App Service | Validates the Entra token; asks the Cedar PDP for every call |
 | Infrastructure and setup | `Configure/Bicep/spiffe-lab.bicep`, `Configure/Deploy-SpiffeLab.ps1`, `spiffe/setup/` | PowerShell 7 + Azure CLI | Deploys and configures everything above |
 | Entra objects | `Configure/Configure-SpiffeEntra.ps1` | PowerShell 7 + Azure CLI | Blueprint, federated credential, agent identity, role, PDP registration |
 
-The on-prem hosts and the CA have **no managed identity and no public IP**. They reach the internet
-through a NAT gateway, as an on-prem host would through a firewall. The CA accepts SSH only from VM1.
-VM1 has a managed identity for one purpose: writing the public keys to storage. See
+The on-prem hosts have **no managed identity and no public IP**. They reach the internet through a NAT
+gateway, as an on-prem host would through a firewall. The CA has no public IP and accepts SSH only from
+VM1. Two VMs have a managed identity, each for one purpose: VM1 writes the public keys to storage, and
+the CA *reads* the source of record (Reader on the resource group, Table Data Reader on the registry).
+Neither identity plays any part in attestation, which stays TPM-only. See
 [Architecture, section 9](ARCHITECTURE.md#9-on-prem-workload-spiffespire--tpm) for the sequence diagram.
 
 ```mermaid
@@ -108,16 +114,40 @@ trust for *which hosts* may run the workload.
 
 ## 10D. Host enrollment: how a host gets its DevID
 
+A host gets a DevID only if two things hold: a **source of record** says it is ours, with a role, and
+its **TPM** proves it holds the keys. The first is a lookup the CA makes itself; the second is the
+TPM protocol below.
+
+### The source of record
+
+The CA looks a host up by name, with its own managed identity (read-only), at every issuance:
+
+| Host | Its record | Who can change it | What the CA also checks |
+| --- | --- | --- | --- |
+| Azure VM (`onprem1`, `onprem2`) | The VM's `spiffeRole` tag in ARM, in the lab's resource group | Anyone with write access to the VM in Azure RBAC | Azure's AK certificate chains to the pinned *Azure Virtual TPM Root Certificate Authority 2023* (a genuine Azure vTPM), is for the AK the host presents. Azure's AK certificate names no VM, so this binds the evidence to a genuine Azure vTPM, not to this VM (see limitations) |
+| Outside Azure (`hyperv1`) | A row in the `hostregistry` table of the lab's registry storage account: `ek`, `role`, `status`, `addedBy` | Only Entra identities with **Storage Table Data Contributor** on that account (the deployer). No shared keys | The EK the host presents is exactly the EK recorded in the row |
+
+No record, a revoked row, or a VM without the tag: `REFUSED`, before any challenge is issued. The
+role on the certificate is the record's role. The operator running the relay passes only the host's
+name and its TPM evidence, so it cannot pick a role, or enroll a machine nobody recorded (test N10).
+
+This is a small version of the production design in [Workload identity at scale](spiffe-at-scale.md):
+cloud machines are recorded by the platform (pull), others in a governed registry (push), and the
+enrollment authority consults both itself. In production the registry is a CMDB or a Git repository
+with reviewed pull requests, and Table data-plane changes would be logged (storage diagnostic logs,
+off in the lab).
+
+### The TPM proofs
+
 `Deploy-SpiffeLab.ps1` relays five steps between the host and the CA, one SSH session each, the way an
-operator or an enrollment service would. The role comes from the operator's inventory (the `-Role`
-parameter), never from the host.
+enrollment service would.
 
 | Step | Where | What | Proves |
 | --- | --- | --- | --- |
-| 1 `request` | host | Creates a DevID signing key inside the TPM (fixedTPM, cannot be exported) and certifies it with the TPM's attestation key (AK). Sends the Azure AK certificate, the AK and EK public keys, the DevID public key and the certification | |
-| 2 `challenge` | CA | Verifies the AK certificate chains to the pinned *Azure Virtual TPM Root Certificate Authority 2023*; checks AK and EK attributes; encrypts a random secret to the EK, bound to the AK's name (`tpm2_makecredential`) | |
+| 1 `request` | host | Creates a DevID signing key inside the TPM (fixedTPM, cannot be exported) and certifies it with the TPM's attestation key (AK): Azure's AK on Azure, a lab AK created under the EK elsewhere. Sends the AK and EK public keys (and Azure's AK certificate, on Azure), the DevID public key and the certification | |
+| 2 `challenge` | CA | Finds the host's record (above) and checks the evidence against it; checks AK and EK attributes; encrypts a random secret to the EK, bound to the AK's name (`tpm2_makecredential`) | The host is in the source of record |
 | 3 `activate` | host | `tpm2_activatecredential`: only the TPM holding both that EK and that AK can recover the secret | The AK and EK live in the same genuine TPM |
-| 4 `issue` | CA | Checks the secret; verifies the AK's signature over the certification and that it names the DevID key, which is fixedTPM and a signing key. Issues the DevID certificate `CN=<host>, OU=<role>` (30 days) and an EK certificate | The DevID key lives in that TPM and cannot leave it |
+| 4 `issue` | CA | Checks the secret; verifies the AK's signature over the certification and that it names the DevID key, which is fixedTPM and a signing key. Issues the DevID certificate `CN=<host>, OU=<role from the record>` (30 days) and an EK certificate | The DevID key lives in that TPM and cannot leave it |
 | 5 `install` | host | Stores the certificate and key blobs for the SPIRE agent and the EK certificate in the TPM's NV index; starts the agent | |
 
 When the agent starts, `tpm_devid` makes the SPIRE server repeat the proof on every attestation:
@@ -160,7 +190,7 @@ Administrator, Cloud Application Administrator, and Owner on the subscription or
 template creates a role assignment).
 
 ```powershell
-# 1. Four VMs, NAT gateway, storage issuer, CA, SPIRE, registry, DevID for each host (about 15 minutes)
+# 1. Four VMs, NAT gateway, storage issuer, host registry, CA, SPIRE, DevID for each host (about 15 minutes)
 .\Configure\Deploy-SpiffeLab.ps1 -NamePrefix <prefix> -AllowSshFrom <your-public-ip>/32
 
 # 2. Secretless blueprint, federated credential, agent identity, Claims.Analyze.All, PDP registration
@@ -180,19 +210,75 @@ predates it.
 Day-two operations:
 
 ```powershell
-.\Configure\Deploy-SpiffeLab.ps1 -SkipInfra -ProvisionHost 2                    # renew host 2's DevID
-.\Configure\Deploy-SpiffeLab.ps1 -SkipInfra -ProvisionHost 2 -Role billing-hosts # move it to another role
-.\Configure\Deploy-SpiffeLab.ps1 -SkipInfra -RevokeHost 2                       # revoke its DevID, ban its agent
-.\Configure\Deploy-SpiffeLab.ps1 -SkipInfra -ApplyRegistry                      # apply spiffe/registry/entries.json
-.\Configure\Deploy-SpiffeLab.ps1 -OnPremCount 3                                 # one more host: infra + DevID
+.\Configure\Deploy-SpiffeLab.ps1 -ProvisionHost 2                   # renew host 2's DevID (by number or name)
+az vm update -g rg-poc-agent-spiffe -n <prefix>-onprem2 --set tags.spiffeRole=billing-hosts
+.\Configure\Deploy-SpiffeLab.ps1 -ProvisionHost onprem2             # ...then re-issue: it moves to the new role
+.\Configure\Deploy-SpiffeLab.ps1 -RevokeHost 2                      # revoke its DevID, ban its agent
+.\Configure\Deploy-SpiffeLab.ps1 -ApplyRegistry                     # apply spiffe/registry/entries.json
+.\Configure\Deploy-SpiffeLab.ps1 -OnPremCount 3 -AllowSshFrom <ip>/32  # one more Azure host: infra + DevID
 ```
 
 A new DevID means a new agent ID, so `-ProvisionHost` evicts the host's previous agent ID. A banned
-one stays banned, so a revoked certificate cannot attest again.
+one stays banned, so a revoked certificate cannot attest again. A role change takes effect at the
+next issuance: the record is read then, not cached.
 
 Azure resources: four `Standard_B2s` VMs (SPIRE server, CA, two on-prem hosts), a NAT gateway, two
-public IPs (VM1 for SSH, one for the NAT gateway) and a storage account. The VMs and the NAT gateway
-cost money while they exist.
+public IPs (VM1 for SSH, one for the NAT gateway) and two storage accounts (the issuer and the host
+registry). The VMs and the NAT gateway cost money while they exist.
+
+### Adding a Hyper-V host
+
+A Linux VM on your own Hyper-V server joins the lab as a host outside Azure. It shows the push model:
+nothing in Azure knows the machine until you record its TPM's EK in the registry.
+
+What it needs:
+- **PowerShell remoting to the Hyper-V server.** On the server, `Enable-PSRemoting`. If neither
+  machine is in a domain, on this PC (elevated):
+  `Set-Item WSMan:\localhost\Client\TrustedHosts -Value <server> -Concatenate`.
+- **The Ubuntu Server 24.04 ISO**, on the server or on this PC (it is copied over if needed).
+- **A route to the SPIRE server.** The VM reaches it on VM1's public IP, port 8081, which the NSG
+  opens to `-AllowAgentFrom` only (default: `-AllowSshFrom`). If your Hyper-V server's internet
+  address differs from this PC's, redeploy with `-AllowAgentFrom <its-public-ip>/32`. The agent and
+  server use mutual TLS, and attestation still needs the TPM-bound DevID.
+
+```powershell
+# 1. Create the VM: asks for the server's credentials, then which switch and (optionally) VLAN.
+#    Gen2, 2 vCPU, 4 GB, 32 GB dynamic disk, Secure Boot (Microsoft UEFI CA), virtual TPM, no checkpoints.
+.\Configure\New-HyperVLabHost.ps1 -ComputerName <hyper-v-server> -IsoPath <path-to-ubuntu-24.04-server.iso>
+
+# 2. Install Ubuntu from the Hyper-V console (host name hyperv1, OpenSSH server), then in the guest
+#    install linux-cloud-tools-virtual, add the lab's SSH public key, and give your user passwordless
+#    sudo (the lab runs its steps as root over non-interactive SSH). The script prints all three.
+#    When the installer asks to remove the medium:
+.\Configure\New-HyperVLabHost.ps1 -ComputerName <hyper-v-server> -VMName hyperv1 -FinishInstall
+
+# 3. Record it in the source of record and provision it: reads its EK over SSH, asks you to
+#    confirm, writes the registry row as you, then installs the SPIRE agent and workload.
+.\Configure\Deploy-SpiffeLab.ps1 -RegisterHost hyperv1 -Address <vm-ip> -SshUser <ubuntu-user>
+```
+
+**Hyper-V's EK certificate, and a patched SPIRE agent.** A Hyper-V vTPM fills the RSA EK certificate
+index (`0x01c00002`) itself: the index is platform-created, so the guest cannot replace it, and its
+certificate is issued by `CN=Microsoft Hyper-V CA`, a per-host CA that is not in any of the host's
+certificate stores, so SPIRE cannot verify it. Stock `tpm_devid` reads the EK certificate only from that
+index and the server requires one it can verify, so a Hyper-V guest cannot attest with it. The lab
+handles this without weakening any check:
+- `devid-host.sh install` sees the platform-created index and writes the lab EK CA's certificate to
+  `/etc/spire/agent/devid/ek.crt.der` instead of NV.
+- `setup-onprem-host.sh` builds a spire-agent from SPIRE v1.16.0 plus one change, `tpm_devid`'s
+  `endorsement_cert_path`, which sends that file instead of reading the index, and adds the setting to
+  `agent.conf`. `versions.env` pins the commit (`SPIRE_EKCERT_*`) and the Go toolchain's checksum. The
+  build takes several minutes, once.
+- The SPIRE server is unchanged: the certificate must still chain to the lab EK CA and match the TPM's
+  EK, and the agent must still pass credential activation for that EK.
+
+Azure hosts keep the stock agent: their index is empty, so the lab writes the certificate there. The
+change is proposed upstream, so once SPIRE ships it the build step goes away.
+
+From then on `hyperv1` is a host like the others: `-Run`, the tests and the web UI include it, and it
+gets the same SPIFFE ID and agent identity. `-UnregisterHost hyperv1` marks its row revoked (the CA
+will refuse it), bans its agent and deletes its DevID. The switch, VLAN and server name are typed on
+the command line or picked at the prompt; none of them is stored in the repository.
 
 Clean up:
 
@@ -240,7 +326,7 @@ still apply.
 ## 10H. Checks and negative tests
 
 `S` is `ssh -F ~/.ssh/poc-spiffe-lab.config` (written by the deploy script; hosts `poc-spire`,
-`poc-ca`, `poc-onprem1`, `poc-onprem2`). `SS` is
+`poc-ca`, `poc-onprem1`, `poc-onprem2`, and `poc-<name>` for each registered host). `SS` is
 `sudo /opt/spire/bin/spire-server ... -socketPath /run/spire/server/private/api.sock`.
 
 | # | Check | Expect |
@@ -249,7 +335,7 @@ still apply.
 | P2 | `S poc-spire SS agent list` | One agent per host, `.../spire/agent/tpm_devid/<40 hex>`, attestation type `tpm_devid` |
 | P2b | `S poc-spire SS entry show -spiffeID spiffe://<td>/agents/claims-onprem` | Parent ID is the node alias, not a host |
 | P3 | `S poc-onprem<n> "sudo systemctl start claims-agent-spiffe; sudo journalctl -u claims-agent-spiffe -n 60 -o cat"` on every host | Trace of every hop; analyze 200; archive 403; no raw token anywhere |
-| P4 | The managed identity endpoint, from every host | `400`: no managed identity |
+| P4 | The managed identity endpoint, from every host | `400` on an Azure host (no managed identity); no answer outside Azure |
 | P5 | The SPIFFE ID in each host's trace | The same ID on every host: identity follows the workload |
 | P6 | Blueprint in the Entra admin center, **Credentials** | 0 secrets, 0 certificates, 1 federated credential |
 | N1 | Another user: `sudo -u nobody /opt/spire/bin/spire-agent api fetch jwt -audience api://AzureADTokenExchange -socketPath /run/spire/agent/public/api.sock` | `PermissionDenied ... no identity issued` |
@@ -258,11 +344,14 @@ still apply.
 | N4 | A SPIFFE ID with no federated credential (a second entry under the alias, exchange its SVID) | SPIRE issues the SVID; Entra refuses token request 1 (`AADSTS700213`) |
 | N5 | An agent identity of the other blueprint: `--fmi-path <AgentIdentity:ClientId>` | Token request 2 fails, `AADSTS7002134` |
 | N6 | Revoke a host: `-RevokeHost 2` | That host cannot attest and gets no SVID; the other host still passes. `-ProvisionHost 2` restores |
-| N7 | Right TPM, right CA, wrong role: `-ProvisionHost 2 -Role billing-hosts` | The host attests, but is not in the alias: `no identity issued` |
+| N7 | Right TPM, right CA, another role in the source of record: set the host's `spiffeRole` tag to `billing-hosts`, `-ProvisionHost` | The host attests, but is not in the alias: `no identity issued` |
 | N8 | Remove the agent from the PDP registry | Entra still issues the token, the hosted API refuses analyze (`agent-must-be-registered`) |
+| N9 | Take a host out of its source of record: mark a registered host's row `revoked` (or remove an Azure host's tag), `-ProvisionHost` | The CA refuses: `REFUSED: ... revoked` (or `no spiffeRole tag`) |
+| N10 | Send a host's genuine TPM evidence to the CA under a name no record has | `REFUSED: ... not in the source of record`: the relay cannot claim an identity |
 
 `Tests/Invoke-SpiffeLabTests.ps1` runs all of these over SSH and prints PASS or FAIL per check
-(`-IncludeDisruptive` adds N6 to N8 on the last host and restores everything afterwards).
+(`-IncludeDisruptive` adds N6 to N9, on the last Azure host and the first registered host, and restores
+everything afterwards).
 
 After a revocation or a deleted registration entry, an SVID already issued stays valid for up to 5
 minutes and an Entra access token until it expires. For faster revocation, use the PDP's kill switch
@@ -271,16 +360,28 @@ minutes and an Entra access token until it expires. For faster revocation, use t
 ## 10I. Limitations
 
 - **A vTPM stands in for a hardware TPM.** The protocol is the same; the root of trust is Azure's
-  Trusted Launch virtual TPM, not a chip.
+  Trusted Launch virtual TPM, or Hyper-V's, not a chip. A Hyper-V vTPM is only as strong as the
+  Hyper-V host: whoever controls it could export the VM with its vTPM state (Host Guardian Service and
+  shielded VMs close that).
 - **The lab issues its own EK certificates.** `tpm_devid` needs an EK certificate in the TPM, signed by
-  a CA the server trusts. Hardware TPMs ship one from the manufacturer; Azure vTPMs do not. They ship an
-  *attestation key* certificate, chained to Azure's vTPM root, instead. So the lab's `POC vTPM EK CA`
-  issues an EK certificate only after verifying that Azure AK certificate and that the EK and AK are in
-  the same TPM (credential activation, step 2-3 of [10D](#10d-host-enrollment-how-a-host-gets-its-devid)).
-  With hardware TPMs you point `endorsement_ca_path` at the manufacturers' CAs and drop that CA.
-- **Provisioning is the trust anchor.** Whoever can get a DevID with a given OU can run that workload.
-  In the lab the operator's deploy script chooses the role; in production it comes from the CMDB or
-  enrollment service, with approval.
+  a CA the server trusts. Hardware TPMs ship one from the manufacturer; Azure and Hyper-V vTPMs do not.
+  So the lab's `POC vTPM EK CA` issues one after the record and the TPM proofs check out (steps 2-3 of
+  [10D](#the-tpm-proofs)), and SPIRE trusts that one CA whatever the platform: the normalization
+  described in [Workload identity at scale](spiffe-at-scale.md). Hyper-V does ship an EK certificate,
+  but from a CA nobody outside the host can see, in an index the guest cannot replace; Hyper-V hosts
+  therefore run a spire-agent built with `endorsement_cert_path` ([Adding a Hyper-V
+  host](#adding-a-hyper-v-host)) until SPIRE ships that setting.
+- **The source of record is the trust anchor.** Whoever can set a host's `spiffeRole` tag, or write a
+  `hostregistry` row, decides which workload it may run. Keep those rights as narrow as the most
+  sensitive role. A registered EK is only as trustworthy as the way it was read: the lab reads it over
+  SSH from the VM you just built.
+- **Azure hosts are matched by name, not bound to the VM.** Azure's AK certificate names no VM: its
+  subject is an opaque `<12 hex>.TrustedVM.Azure.windows.net`, with no SAN (checked 4 Dec 2026). So
+  the CA proves "a genuine Azure vTPM, presented under the name of a tagged VM in our resource
+  group", and any Azure vTPM relayed under that name would pass; the relay must reach the right VM.
+  The CA's vmId comparison stays in place for a certificate that does carry one. The production
+  answer (`spiffe-at-scale.md`, platform adapters) adds the IMDS attested document, signed by Azure
+  and carrying `vmId`, with its nonce bound to the TPM request.
 - **Single-tier CA, keys on disk.** Production: an offline root, an issuing CA with its key in Key
   Vault Managed HSM or an HSM, and a CRL or short validity. SPIRE checks no revocation list; the lab
   uses 30-day DevIDs plus `agent ban`.
@@ -314,7 +415,7 @@ chooses which on-prem host the buttons act on.
 | Run the workload on this host | starts `claims-agent-spiffe.service` once with `--json --show-tokens` and shows every step, what the host is (DevID subject, issuer, expiry and SHA-1; user, binary, unit) and the three raw tokens with their decoded header and claims | the chosen host |
 | Ask for another blueprint's agent (must fail) | the same run with `--fmi-path` set to `AgentIdentity:ClientId`; Entra refuses token request 2 (`AADSTS7002134`) | the chosen host |
 | Negative tests on the host | N1, N2, N3 and the managed identity probe from [10H](#10h-checks-and-negative-tests) | the chosen host |
-| SPIRE server state | attested agents, the node alias and workload entry, the registry file as applied, the DevID and EK CAs the server trusts, the key publisher settings | VM1 |
+| SPIRE server state | the source of record as the CA reads it (registered hosts, tagged Azure VMs) and its issuance log; attested agents, the node alias and workload entry, the registry file as applied, the DevID and EK CAs the server trusts, the key publisher settings | VM1 and the CA |
 | Issuer: what Entra reads | the discovery document and the published key set | storage static website |
 
 How it reaches the lab: each button makes the host application (`SpiffeEndpoints.cs`) open **one SSH

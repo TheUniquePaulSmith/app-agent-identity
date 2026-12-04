@@ -80,9 +80,10 @@ A third, optional piece: four Azure VMs. The web UI tab *On-prem workload (SPIFF
 | Piece | Path | Runs on | Role |
 | --- | --- | --- | --- |
 | SPIRE server (`tpm_devid` attestor) | `spiffe/` | VM1 | Private CA; attests each on-prem host by its TPM-bound DevID; groups hosts by role (node alias); signs SVIDs; publishes its public keys |
-| Internal CA | `spiffe/setup/` | VM3: no public IP | Issues a DevID certificate (`OU` = role) only after the host's TPM proves the key lives in it |
+| Internal CA | `spiffe/setup/` | VM3: no public IP | Issues a DevID certificate (`OU` = the role its record gives) only to a host in the source of record, after its TPM proves the key lives in it |
 | OIDC issuer | (deployed by Bicep) | Storage static website | The discovery document and key set Entra reads; no domain or certificate of your own |
-| SPIRE agent + agent workload | `spiffe/`, `claims-agent-spiffe/` | `onprem1`, `onprem2`: vTPM, no managed identity, no public IP | Gets the same JWT-SVID on each host, exchanges it at Entra for an agent identity token, calls the hosted Claims API |
+| SPIRE agent + agent workload | `spiffe/`, `claims-agent-spiffe/` | `onprem1`, `onprem2`: vTPM, no managed identity, no public IP; optionally a Linux VM on your own Hyper-V server | Gets the same JWT-SVID on each host, exchanges it at Entra for an agent identity token, calls the hosted Claims API |
+| Source of record | (Bicep) | ARM tags; `hostregistry` table | Which hosts are ours, with which role. The CA reads it itself; only it decides a host's role |
 | Secretless blueprint | `Configure/Configure-SpiffeEntra.ps1` | Entra | Dedicated blueprint whose only credential is a federated credential for one SPIFFE ID |
 
 ### How the two differ

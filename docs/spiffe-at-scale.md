@@ -899,10 +899,10 @@ The lab has the same three parts, with each one cut down to what a demo needs
 
 | Part | Lab | Production |
 | --- | --- | --- |
-| Source of record | The operator's `-Role` argument to `Deploy-SpiffeLab.ps1`, plus Azure's AK certificate as proof of a genuine Azure vTPM | Platform adapters: cloud APIs, vCenter, CMDB |
+| Source of record | Both models, read by the CA itself with a read-only managed identity. **Pull:** Azure VMs' `spiffeRole` tag in ARM, plus Azure's AK certificate as proof of a genuine Azure vTPM. **Push:** a `hostregistry` Azure Table (EK, role, status), written only by Entra identities with Table Data Contributor | Platform adapters: cloud APIs, vCenter; a CMDB or a Git repository with reviewed pull requests |
 | Enrollment service | No service. [devid-ca.sh](../spiffe/setup/devid-ca.sh) on a CA VM; [Deploy-SpiffeLab.ps1](../Configure/Deploy-SpiffeLab.ps1) relays files between it and [devid-host.sh](../spiffe/setup/devid-host.sh) over SSH | An HTTPS service the server calls on first boot, with automatic renewal |
 | CAs | Single tier, keys on the CA VM's disk | Two tiers, keys in an HSM, every issuance logged |
-| Platforms | Azure Trusted Launch only | One adapter per platform |
+| Platforms | Azure Trusted Launch, and Hyper-V VMs recorded by EK in the registry | One adapter per platform |
 | SPIRE | `tpm_devid`, one node alias, registry in Git ([entries.json](../spiffe/registry/entries.json), [apply-registry.sh](../spiffe/setup/apply-registry.sh)) | The same, applied by a pipeline |
 | SPIRE server | One server, SQLite, signing keys on disk | HA, PostgreSQL, Key Vault, nested per site |
 | Entra | One blueprint, one federated credential ([Configure-SpiffeEntra.ps1](../Configure/Configure-SpiffeEntra.ps1)) | One per workload type, created by the same pipeline |

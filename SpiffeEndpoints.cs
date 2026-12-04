@@ -84,6 +84,12 @@ public static partial class SpiffeEndpoints
         grep -A6 'BundlePublisher' /etc/spire/server/server.conf | grep -E 'storage_account_name|container_name|blob_name|format' | sed 's/^ *//'
         """;
 
+    // On the CA VM: what the source of record says right now (registry rows and tagged Azure VMs),
+    // read by the CA with its own managed identity, and what it has issued.
+    private const string CaScript = """
+        bash /opt/lab/spiffe/setup/devid-ca.sh show 2>&1
+        """;
+
     public static void MapSpiffeEndpoints(this WebApplication app)
     {
         var root = app.Environment.ContentRootPath;
@@ -198,6 +204,9 @@ public static partial class SpiffeEndpoints
             var sections = new Dictionary<string, string>();
             foreach (Match m in SectionPattern().Matches(ssh.Output))
                 sections[m.Groups[1].Value] = m.Groups[2].Value.Trim();
+            // A CA that cannot be read does not hide the server's state.
+            var ca = await InvokeRemoteAsync(labPath, "poc-ca", CaScript, ct);
+            var sourceOfRecord = ca.Failure is null ? ca.Output.Trim() : "(could not reach the CA VM)";
             return Results.Ok(new
             {
                 agents = sections.GetValueOrDefault("agents"),
@@ -205,7 +214,8 @@ public static partial class SpiffeEndpoints
                 devIdCa = sections.GetValueOrDefault("devidca"),
                 endorsementCa = sections.GetValueOrDefault("ekca"),
                 registry = sections.GetValueOrDefault("registry"),
-                keyPublisher = sections.GetValueOrDefault("publisher")
+                keyPublisher = sections.GetValueOrDefault("publisher"),
+                sourceOfRecord
             });
         });
     }

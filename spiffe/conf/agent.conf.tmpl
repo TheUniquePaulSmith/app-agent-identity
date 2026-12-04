@@ -18,6 +18,8 @@ plugins {
             devid_cert_path = "/etc/spire/agent/devid/devid.crt.pem"
             devid_priv_path = "/etc/spire/agent/devid/devid.priv.blob"
             devid_pub_path  = "/etc/spire/agent/devid/devid.pub.blob"
+            # Only on hosts whose TPM EK certificate index belongs to the platform (Hyper-V).
+            @@EK_CERT_LINE@@
         }
     }
     # Nothing on disk: every agent start has to prove the TPM again.
