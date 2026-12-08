@@ -511,6 +511,14 @@ Set-JsonConfig $labPath @{
 # ---------------------------------------------------------------------------
 # 4. Workload config (ids only) and an optional run on every host
 # ---------------------------------------------------------------------------
+# A config.json from an earlier lab or gateway: the hosts would call the old Claims API.
+if ($claimsApi -and (Test-Path $workloadConfig)) {
+    $configured = (Get-Content $workloadConfig -Raw | ConvertFrom-Json).CLAIMS_API_URL
+    if ($configured -and $configured.TrimEnd('/') -ne $claimsApi.TrimEnd('/')) {
+        Write-Warning ("claims-agent-spiffe/config.json calls $configured, but the lab's Claims API is $claimsApi. " +
+            "Run .\Configure\Configure-SpiffeEntra.ps1 -WriteConfig -RegisterPdp -Force, then .\Configure\Deploy-SpiffeLab.ps1 -Run.")
+    }
+}
 if (Test-Path $workloadConfig) {
     if (-not $SkipSetup -or $Run) {
         $config = Get-Content $workloadConfig -Raw

@@ -281,7 +281,8 @@ without weakening any check:
 - `setup-onprem-host.sh` builds a spire-agent from SPIRE v1.16.0 plus `tpm_devid`'s
   `endorsement_cert_path`, which sends that file instead of reading the index, and adds the setting to
   `agent.conf`. `versions.env` pins the commit (`SPIRE_EKCERT_*`) and the Go toolchain's checksum. The
-  build takes several minutes, once per pinned commit.
+  build takes several minutes, once per pinned commit; the result is kept in `/opt/spire/ekcert/`, and
+  every setup run copies it over the stock agent that the SPIRE download installs.
 - The SPIRE server is unchanged: the certificate must still chain to the lab EK CA and match the TPM's
   EK, and the agent must still pass credential activation for that EK.
 
@@ -298,6 +299,29 @@ From then on `hyperv1` is a host like the others: `-Run`, the tests and the web 
 gets the same SPIFFE ID and agent identity. `-UnregisterHost hyperv1` marks its row revoked (the CA
 will refuse it), bans its agent and deletes its DevID. The switch, VLAN and server name are typed on
 the command line or picked at the prompt; none of them is stored in the repository.
+
+### After a redeploy
+
+Redeploying the lab (step 1 into a new resource group, or after `-Remove`) creates a new SPIRE server,
+CA, EK CA, issuer URL and host registry. Redeploying the gateway creates a new Claims API, PDP and
+PDP registry. Nothing on this PC follows either change by itself:
+
+```powershell
+# After a lab redeploy: a Hyper-V VM you kept is not in the new registry, and trusts nothing new.
+# If the lab SSH key changed (~/.ssh/poc-spiffe-lab_ed25519), add the new public key to the VM first.
+.\Configure\Deploy-SpiffeLab.ps1 -RegisterHost hyperv1 -Address <vm-ip> -SshUser <ubuntu-user>
+
+# After a lab or gateway redeploy: the federated credential still names the old issuer (-Force
+# replaces it), config.json still names the old Claims API, and the new PDP has no registration.
+.\Configure\Configure-SpiffeEntra.ps1 -WriteConfig -RegisterPdp -Force
+
+# Push the new config.json to every host and run the workload.
+.\Configure\Deploy-SpiffeLab.ps1 -Run
+```
+
+`Deploy-SpiffeLab.ps1` warns when `claims-agent-spiffe/config.json` names a different Claims API from
+the lab's (`claimsApiUrl` in `Configure/spiffe-lab.local.json`, taken from `GatewayMcp:ClaimsApiUrl`),
+because the hosts and the web UI's runs would call the old one.
 
 Clean up:
 
