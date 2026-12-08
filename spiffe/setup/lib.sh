@@ -56,10 +56,17 @@ ek_index_is_platform() {
 }
 
 # install_spire_agent_ekcert: replace /opt/spire/bin/spire-agent with one built from SPIRE v1.16.0 plus
-# tpm_devid's endorsement_cert_path (versions.env pins the commit and the Go toolchain). Built once.
+# tpm_devid's endorsement_cert_path (versions.env pins the commit and the Go toolchain). Built once
+# per commit and kept outside /opt/spire/bin, because install_spire puts the stock agent back on
+# every setup run; this then copies the kept build over it again.
 install_spire_agent_ekcert() {
-    local stamp=/opt/spire/bin/.spire-agent-ekcert
-    [ "$(cat "$stamp" 2>/dev/null)" = "$SPIRE_EKCERT_COMMIT" ] && return 0
+    local kept="/opt/spire/ekcert/spire-agent-$SPIRE_EKCERT_COMMIT"
+    rm -f /opt/spire/bin/.spire-agent-ekcert   # the stamp earlier lab builds left; it outlived the binary
+    if [ ! -x "$kept" ]; then build_spire_agent_ekcert "$kept"; fi
+    install -m 0755 "$kept" /opt/spire/bin/spire-agent
+}
+
+build_spire_agent_ekcert() {
     apt_install git ca-certificates
     fetch_verified "$GO_URL" "$GO_SHA256" "$LAB/dl/go.tar.gz"
     local build="$LAB/build"; rm -rf "$build"; mkdir -p "$build"
@@ -70,8 +77,8 @@ install_spire_agent_ekcert() {
     [ "$(git -C "$build/spire" rev-parse HEAD)" = "$SPIRE_EKCERT_COMMIT" ] || { echo "unexpected commit"; exit 1; }
     echo "building spire-agent $SPIRE_VERSION + endorsement_cert_path ($SPIRE_EKCERT_COMMIT); takes several minutes"
     (cd "$build/spire" && HOME="$build" GOPATH="$build/gopath" GOCACHE="$build/cache" GOTOOLCHAIN=local CGO_ENABLED=0         "$build/go/bin/go" build -trimpath -o "$build/spire-agent" ./cmd/spire-agent)
-    install -m 0755 "$build/spire-agent" /opt/spire/bin/spire-agent
-    echo "$SPIRE_EKCERT_COMMIT" > "$stamp"
+    mkdir -p "$(dirname "$1")"
+    install -m 0755 "$build/spire-agent" "$1"
     rm -rf "$build"
 }
 
