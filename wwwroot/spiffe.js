@@ -179,7 +179,10 @@
   el("spf-server").addEventListener("click", async () => {
     const data = await callLab("GET", "/api/spiffe/server", "Reading the SPIRE server state");
     if (!data) return;
-    showExtra("SPIRE server state (VM1)", `
+    showExtra("SPIRE server and enrollment authority state", `
+      <h3>Source of record (read by the CA VM with its own identity): registered hosts, tagged Azure VMs, issuance log</h3>
+      <pre class="json">${esc(data.sourceOfRecord)}</pre>
+      <p class="hint">The CA issues a DevID only to a host one of these records names, with the role the record gives. Registered rows are written in the hostregistry table by an Entra identity with Table Data Contributor; Azure hosts' roles are their spiffeRole tags.</p>
       <h3>Attested agents (hosts that proved a TPM-bound DevID)</h3><pre class="json">${esc(data.agents)}</pre>
       <h3>Registration entries: node alias (which hosts) and workload (which process)</h3><pre class="json">${esc(data.entries)}</pre>
       <h3>Registry as code (spiffe/registry/entries.json, as applied)</h3><pre class="json">${esc(data.registry)}</pre>

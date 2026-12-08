@@ -63,6 +63,7 @@ $appsPath   = Join-Path $root "appsettings.json"
 $NamePrefix     = Resolve-Setting $NamePrefix     "NamePrefix"     $appsPath "GatewayMcp:PdpUrl" -Pattern '^https://([a-z0-9]+)-pdp\.'
 $TenantId       = Resolve-Setting $TenantId       "TenantId"       $appsPath "HostApplication:TenantId", "AgentBlueprint:TenantId"
 $ClaimsApiAppId = Resolve-Setting $ClaimsApiAppId "ClaimsApiAppId" $appsPath "DownstreamApis:ClaimsApiAsAgent:Scopes:0"
+$TenantId       = Resolve-TenantGuid $TenantId   # TENANT_ID on the apps must be the GUID
 
 function Set-GatewaySetting([string] $Key, [string] $Value) { Set-AppSetting $appsPath "GatewayMcp" $Key $Value }
 

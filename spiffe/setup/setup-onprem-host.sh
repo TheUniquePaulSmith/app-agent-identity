@@ -32,6 +32,14 @@ install)
     install_node
     ensure_system_user svc-claims-agent
 
+    # A TPM whose EK certificate index belongs to the platform (Hyper-V): the agent sends the lab EK
+    # CA's certificate from a file instead (devid-host.sh install writes it), which needs
+    # endorsement_cert_path and so the agent built with it.
+    EK_CERT_LINE=""
+    if ek_index_is_platform; then
+        install_spire_agent_ekcert
+        EK_CERT_LINE='endorsement_cert_path = "/etc/spire/agent/devid/ek.crt.pem"'
+    fi
     render_template "$LAB/spiffe/conf/agent.conf.tmpl" /etc/spire/agent/agent.conf
 
     # Root-owned and read-only for the workload user: the identity is the user, the node binary and the unit.

@@ -8,9 +8,13 @@
 //   VM1 "spire"   Ubuntu 24.04       SPIRE server (private, own CA) and SSH jump host.
 //                                    Managed identity ONLY to publish the JWKS to storage.
 //                                    Public IP for SSH from one address; nothing else inbound.
-//   VM "ca"       Ubuntu 24.04       Internal DevID CA: issues TPM-bound LDevID certificates
-//                                    to the on-prem hosts after checking their TPM. No public
-//                                    IP, no identity; SSH only from VM1.
+//   VM "ca"       Ubuntu 24.04       Internal DevID CA, the lab's enrollment authority: issues
+//                                    TPM-bound LDevID certificates after checking a host's TPM
+//                                    AND its record in the source of record. No public IP; SSH
+//                                    only from VM1. Managed identity ONLY to read those records.
+//   Storage account "reg…"           The source of record for hosts outside Azure: table
+//                                    "hostregistry" (EK, role, status), written with Entra RBAC.
+//                                    Azure hosts' records are their "spiffeRole" tags in ARM.
 //   VMs "onpremN" Ubuntu 24.04       The "on-prem" hosts (onpremCount of them): Trusted Launch
 //                                    vTPM, NO managed identity, NO public IP. SPIRE agent +
 //                                    agent workload, which calls the hosted Claims API.
@@ -47,10 +51,29 @@ param vmSize string = 'Standard_B2s'
 @maxValue(8)
 param onpremCount int = 2
 
+@description('The spiffeRole tag on the on-prem VMs: their role in the source of record (the OU of their DevID certificate).')
+param onpremRole string = 'claims-agent-hosts'
+
+@description('Optional CIDR allowed to reach the SPIRE server (8081) over its public IP: hosts outside Azure, such as a Hyper-V VM. Empty: none.')
+param allowAgentFrom string = ''
+
+@description('Entra object id allowed to write the host registry table (the person or pipeline that approves hosts). Empty: none.')
+param registryWriterPrincipalId string = ''
+
+@description('Principal type of registryWriterPrincipalId.')
+@allowed([
+  'User'
+  'Group'
+  'ServicePrincipal'
+])
+param registryWriterPrincipalType string = 'User'
+
 // ---------------------------------------------------------------------------
 // Names and addresses
 // ---------------------------------------------------------------------------
 var storageName = '${namePrefix}oidc${take(uniqueString(resourceGroup().id), 6)}'
+var registryName = '${namePrefix}reg${take(uniqueString(resourceGroup().id), 6)}'
+var registryTable = 'hostregistry'
 var spireVmName = '${namePrefix}-spire'
 var caVmName = '${namePrefix}-ca'
 var spireIp = '10.60.0.4'
@@ -58,8 +81,11 @@ var onpremSubnet = '10.60.0.32/27'
 var onpremIps = [for i in range(0, onpremCount): '10.60.0.${36 + i}']
 var caIp = '10.60.0.68'
 
-// Built-in role: Storage Blob Data Contributor
+// Built-in roles
 var roleBlobDataContributor = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
+var roleTableDataReader = '76199698-9eea-4c19-bc75-cec21354c6b6'
+var roleTableDataContributor = '0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3'
+var roleReader = 'acdd72a7-3385-48ef-bd42-f606fba81ae7'
 
 var tags = {
   purpose: 'poc-agent-identity-spiffe'
@@ -112,6 +138,36 @@ resource storage 'Microsoft.Storage/storageAccounts@2024-01-01' = {
 }
 
 // ---------------------------------------------------------------------------
+// Source of record for hosts outside Azure: one table, Entra RBAC only (no shared keys).
+// Writers (Table Data Contributor) decide which EKs are ours and with what role; the CA only reads.
+// ---------------------------------------------------------------------------
+resource registry 'Microsoft.Storage/storageAccounts@2024-01-01' = {
+  name: registryName
+  location: location
+  tags: tags
+  sku: {
+    name: 'Standard_LRS'
+  }
+  kind: 'StorageV2'
+  properties: {
+    supportsHttpsTrafficOnly: true
+    minimumTlsVersion: 'TLS1_2'
+    allowBlobPublicAccess: false
+    allowSharedKeyAccess: false
+  }
+}
+
+resource registryTables 'Microsoft.Storage/storageAccounts/tableServices@2024-01-01' = {
+  parent: registry
+  name: 'default'
+}
+
+resource hostRegistry 'Microsoft.Storage/storageAccounts/tableServices/tables@2024-01-01' = {
+  parent: registryTables
+  name: registryTable
+}
+
+// ---------------------------------------------------------------------------
 // Network
 // ---------------------------------------------------------------------------
 resource spireNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
@@ -119,7 +175,7 @@ resource spireNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
   location: location
   tags: tags
   properties: {
-    securityRules: [
+    securityRules: concat([
       {
         name: 'ssh-from-admin'
         properties: {
@@ -146,6 +202,23 @@ resource spireNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
           destinationPortRange: '8081' // SPIRE server (node attestation, SVID signing)
         }
       }
+    ], empty(allowAgentFrom) ? [] : [
+      {
+        // Hosts outside Azure (a Hyper-V VM) reach the SPIRE server through its public IP.
+        // Agent-to-server traffic is mTLS; attestation still needs the TPM-bound DevID.
+        name: 'spire-from-external'
+        properties: {
+          priority: 130
+          direction: 'Inbound'
+          access: 'Allow'
+          protocol: 'Tcp'
+          sourceAddressPrefix: allowAgentFrom
+          sourcePortRange: '*'
+          destinationAddressPrefix: spireIp
+          destinationPortRange: '8081'
+        }
+      }
+    ], [
       {
         name: 'deny-all-other-inbound'
         properties: {
@@ -159,7 +232,7 @@ resource spireNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
           destinationPortRange: '*'
         }
       }
-    ]
+    ])
   }
 }
 
@@ -434,11 +507,12 @@ resource spireVm 'Microsoft.Compute/virtualMachines@2024-07-01' = {
 
 // Deliberately NO identity block: these hosts stand in for machines outside Azure, where a
 // managed identity cannot exist. Their only identity is the TPM-bound DevID certificate the
-// internal CA issues and SPIRE attests.
+// internal CA issues and SPIRE attests. The spiffeRole tag is their record in the source of
+// record: the CA reads it from ARM; the host has no say in it.
 resource onpremVms 'Microsoft.Compute/virtualMachines@2024-07-01' = [for i in range(0, onpremCount): {
   name: '${namePrefix}-onprem${i + 1}'
   location: location
-  tags: tags
+  tags: union(tags, { spiffeRole: onpremRole })
   properties: {
     hardwareProfile: {
       vmSize: vmSize
@@ -468,11 +542,16 @@ resource onpremVms 'Microsoft.Compute/virtualMachines@2024-07-01' = [for i in ra
   }
 }]
 
-// The internal DevID CA. No identity and no public IP: its signing key is the root of host trust.
+// The internal DevID CA: the lab's enrollment authority. No public IP: its signing key is the root
+// of host trust. Its managed identity only READS the source of record (the registry table, and the
+// VMs' spiffeRole tags); it plays no part in attestation, which stays TPM-only.
 resource caVm 'Microsoft.Compute/virtualMachines@2024-07-01' = {
   name: caVmName
   location: location
   tags: tags
+  identity: {
+    type: 'SystemAssigned'
+  }
   properties: {
     hardwareProfile: {
       vmSize: vmSize
@@ -514,6 +593,37 @@ resource spireBlobRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   }
 }
 
+// The enrollment authority reads both sources of record; it can change neither.
+resource caRegistryReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(registry.id, caVm.id, roleTableDataReader)
+  scope: registry
+  properties: {
+    principalId: caVm.identity.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleTableDataReader)
+  }
+}
+
+resource caArmReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(resourceGroup().id, caVm.id, roleReader)
+  properties: {
+    principalId: caVm.identity.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleReader)
+  }
+}
+
+// Who may approve hosts outside Azure: write access to the registry table, by Entra identity.
+resource registryWriter 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(registryWriterPrincipalId)) {
+  name: guid(registry.id, registryWriterPrincipalId, roleTableDataContributor)
+  scope: registry
+  properties: {
+    principalId: registryWriterPrincipalId
+    principalType: registryWriterPrincipalType
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleTableDataContributor)
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Outputs (read by Deploy-SpiffeLab.ps1)
 // ---------------------------------------------------------------------------
@@ -527,3 +637,6 @@ output spireVmName string = spireVm.name
 output onpremVmNames array = [for i in range(0, onpremCount): onpremVms[i].name]
 output caVmName string = caVm.name
 output adminUsername string = adminUsername
+output registryAccountName string = registry.name
+output registryTableName string = registryTable
+output registryTableUrl string = '${registry.properties.primaryEndpoints.table}${registryTable}'
