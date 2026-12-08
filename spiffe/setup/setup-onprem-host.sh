@@ -38,7 +38,7 @@ install)
     EK_CERT_LINE=""
     if ek_index_is_platform; then
         install_spire_agent_ekcert
-        EK_CERT_LINE='endorsement_cert_path = "/etc/spire/agent/devid/ek.crt.der"'
+        EK_CERT_LINE='endorsement_cert_path = "/etc/spire/agent/devid/ek.crt.pem"'
     fi
     render_template "$LAB/spiffe/conf/agent.conf.tmpl" /etc/spire/agent/agent.conf
 

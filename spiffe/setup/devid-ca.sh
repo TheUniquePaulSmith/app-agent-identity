@@ -1,8 +1,9 @@
 #!/bin/bash
 # The "ca" VM: the lab's enrollment authority. It checks a host's record in the source of record
 # and its TPM evidence, then issues it two certificates.
-#   EK certificate     from the "POC vTPM EK CA". Neither an Azure vTPM nor a Hyper-V vTPM ships
-#                      with one; SPIRE's tpm_devid attestor needs one. It says "a TPM we confirmed".
+#   EK certificate     from the "POC vTPM EK CA". An Azure vTPM ships with none, and a Hyper-V vTPM's
+#                      own cannot be read, verified or pinned by SPIRE; SPIRE's tpm_devid attestor
+#                      needs one. It says "a TPM we confirmed", not "a TPM a manufacturer made".
 #   DevID certificate  from the "POC DevID CA": CN = host, OU = role. The role comes from the source
 #                      of record, never from the host or the operator running the relay.
 # Run by Configure/Deploy-SpiffeLab.ps1, which relays the TPM evidence between the host

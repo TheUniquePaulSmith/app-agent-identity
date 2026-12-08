@@ -91,8 +91,11 @@ install)
     install -d -m 0700 "$DEST"
     if tpm2_nvreadpublic "$EK_CERT_NV" 2>/dev/null | grep -q platformcreate; then
         # Hyper-V: the index holds the platform's own EK certificate, which SPIRE cannot verify and
-        # we cannot replace. The agent sends ours from a file (tpm_devid endorsement_cert_path).
-        install -m 0644 ekcert.der "$DEST/ek.crt.der"
+        # we cannot replace. The agent sends ours from a file (tpm_devid endorsement_cert_path),
+        # which must be a single PEM certificate.
+        rm -f "$DEST/ek.crt.der"   # the DER file earlier lab builds read
+        openssl x509 -inform DER -in ekcert.der -out "$DEST/ek.crt.pem"
+        chmod 0644 "$DEST/ek.crt.pem"
     else
         # EK certificate into the index tpm_devid reads (owner writes; anyone may read, as SPIRE does).
         tpm2_nvundefine "$EK_CERT_NV" -C o >/dev/null 2>&1 || true

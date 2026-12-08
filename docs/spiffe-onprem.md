@@ -258,22 +258,41 @@ What it needs:
 ```
 
 **Hyper-V's EK certificate, and a patched SPIRE agent.** A Hyper-V vTPM fills the RSA EK certificate
-index (`0x01c00002`) itself: the index is platform-created, so the guest cannot replace it, and its
-certificate is issued by `CN=Microsoft Hyper-V CA`, a per-host CA that is not in any of the host's
-certificate stores, so SPIRE cannot verify it. Stock `tpm_devid` reads the EK certificate only from that
-index and the server requires one it can verify, so a Hyper-V guest cannot attest with it. The lab
-handles this without weakening any check:
+index (`0x01c00002`), the only place stock `tpm_devid` reads the EK certificate from, with one SPIRE
+cannot use in any way:
+- **The agent cannot read it.** The index has an authorization value, and the agent reads it with the
+  index's own (empty) authorization: `0x9A2`, authorization failure. With owner authorization it reads
+  only in chunks: the vTPM does not report its NV buffer size and refuses a single 1536-byte read.
+- **The guest cannot replace it.** The index is platform-created, so only platform authorization could
+  undefine it, and writes fail with both the index and the owner authorization.
+- **Nobody can verify it.** It is issued by `CN=Microsoft Hyper-V CA`, a per-host CA that is not in
+  any of the host's certificate stores, and it has no AIA.
+- **It changes at every VM start.** Hyper-V issues a new certificate each boot: same EK, same issuer
+  key, new serial, a new one-year validity. Pinning the certificate itself would break at the next
+  restart.
+- **The server rejects it even if pinned.** It carries the critical extension `2.5.29.10` (the obsolete
+  basic constraints OID). `tpm_devid` tolerates only the SAN among unhandled critical extensions, so
+  Go's verification fails with `x509: unhandled critical extension` before it looks at the trust pool.
+
+So there is no way to use Hyper-V's certificate, pinned or chained. The lab issues its own instead,
+without weakening any check:
 - `devid-host.sh install` sees the platform-created index and writes the lab EK CA's certificate to
-  `/etc/spire/agent/devid/ek.crt.der` instead of NV.
-- `setup-onprem-host.sh` builds a spire-agent from SPIRE v1.16.0 plus one change, `tpm_devid`'s
+  `/etc/spire/agent/devid/ek.crt.pem` (a single PEM certificate) instead of NV.
+- `setup-onprem-host.sh` builds a spire-agent from SPIRE v1.16.0 plus `tpm_devid`'s
   `endorsement_cert_path`, which sends that file instead of reading the index, and adds the setting to
   `agent.conf`. `versions.env` pins the commit (`SPIRE_EKCERT_*`) and the Go toolchain's checksum. The
-  build takes several minutes, once.
+  build takes several minutes, once per pinned commit.
 - The SPIRE server is unchanged: the certificate must still chain to the lab EK CA and match the TPM's
   EK, and the agent must still pass credential activation for that EK.
 
-Azure hosts keep the stock agent: their index is empty, so the lab writes the certificate there. The
-change is proposed upstream, so once SPIRE ships it the build step goes away.
+Azure hosts keep the stock agent: their index is empty, so the lab writes the certificate there.
+
+The setting is proposed upstream in [spiffe/spire#7500](https://github.com/spiffe/spire/pull/7500)
+(issue [#7501](https://github.com/spiffe/spire/issues/7501)), which is open: the maintainers have
+yet to decide whether `tpm_devid` should accept EK certificates the operator issues, because that
+changes what the proof of residency shows (next limitation). The pinned commit is v1.16.0 plus that
+PR's commits. If SPIRE ships the setting, upgrade the server and then the agents to that release and
+drop the build step; if it ships with a different shape, the pin and this section change with it.
 
 From then on `hyperv1` is a host like the others: `-Run`, the tests and the web UI include it, and it
 gets the same SPIFFE ID and agent identity. `-UnregisterHost hyperv1` marks its row revoked (the CA
@@ -363,14 +382,16 @@ minutes and an Entra access token until it expires. For faster revocation, use t
   Trusted Launch virtual TPM, or Hyper-V's, not a chip. A Hyper-V vTPM is only as strong as the
   Hyper-V host: whoever controls it could export the VM with its vTPM state (Host Guardian Service and
   shielded VMs close that).
-- **The lab issues its own EK certificates.** `tpm_devid` needs an EK certificate in the TPM, signed by
-  a CA the server trusts. Hardware TPMs ship one from the manufacturer; Azure and Hyper-V vTPMs do not.
-  So the lab's `POC vTPM EK CA` issues one after the record and the TPM proofs check out (steps 2-3 of
-  [10D](#the-tpm-proofs)), and SPIRE trusts that one CA whatever the platform: the normalization
-  described in [Workload identity at scale](spiffe-at-scale.md). Hyper-V does ship an EK certificate,
-  but from a CA nobody outside the host can see, in an index the guest cannot replace; Hyper-V hosts
-  therefore run a spire-agent built with `endorsement_cert_path` ([Adding a Hyper-V
-  host](#adding-a-hyper-v-host)) until SPIRE ships that setting.
+- **The lab issues its own EK certificates.** `tpm_devid` needs an EK certificate signed by a CA the
+  server trusts. Hardware TPMs ship one from the manufacturer; an Azure vTPM has none, and a Hyper-V
+  vTPM has one SPIRE cannot read, verify or pin. So the lab's `POC vTPM EK CA` issues one after the
+  record and the TPM proofs check out (steps 2-3 of [10D](#the-tpm-proofs)), and SPIRE trusts that one
+  CA whatever the platform: the normalization described in
+  [Workload identity at scale](spiffe-at-scale.md). That changes what the proof of residency shows:
+  the DevID key is in a TPM the lab enrolled, not in a TPM a manufacturer vouches for, and the
+  enrollment is only as strong as the way the EK was read. Hyper-V hosts also run a spire-agent built
+  with `endorsement_cert_path` ([Adding a Hyper-V host](#adding-a-hyper-v-host)), which upstream has
+  not accepted yet.
 - **The source of record is the trust anchor.** Whoever can set a host's `spiffeRole` tag, or write a
   `hostregistry` row, decides which workload it may run. Keep those rights as narrow as the most
   sensitive role. A registered EK is only as trustworthy as the way it was read: the lab reads it over

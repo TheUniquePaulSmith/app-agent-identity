@@ -257,8 +257,10 @@ source said and when. That gives you:
 ### Normalizing: one internal EK CA
 
 SPIRE's `tpm_devid` attestor needs every server's **EK certificate** to chain to a root it is
-configured with. Across many platforms that means many roots, and some platforms (Azure Trusted
-Launch, AWS NitroTPM, Hyper-V) have no EK certificate at all.
+configured with. Across many platforms that means many roots, some platforms (Azure Trusted Launch,
+AWS NitroTPM) have no EK certificate at all, and Hyper-V has one that SPIRE can neither read nor
+verify: a per-host CA that cannot be exported, a certificate reissued at every VM start, and a
+critical extension the server rejects.
 
 So the enrollment authority **normalizes**. Once an adapter has confirmed an EK, the authority
 issues an EK certificate from **one internal EK CA**, and the server writes it to the standard NV
