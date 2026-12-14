@@ -397,8 +397,11 @@ still apply.
 everything afterwards).
 
 After a revocation or a deleted registration entry, an SVID already issued stays valid for up to 5
-minutes and an Entra access token until it expires. For faster revocation, use the PDP's kill switch
-([Local LLM & Gateway MCP](gateway.md)): it applies on the next call.
+minutes. The Entra tokens it buys last longer: a cached blueprint exchange token can mint new agent
+identity tokens for 60–90 minutes, and each of those lives 60–90 minutes more. That makes 1.5 to 3
+hours in the worst case. Use the PDP's kill switch first ([Local LLM & Gateway MCP](gateway.md)): it
+applies on the next call. Then ban the agent. See
+[Revoking a compromised server](spiffe-at-scale.md#revoking-a-compromised-server).
 
 ## 10I. Limitations
 

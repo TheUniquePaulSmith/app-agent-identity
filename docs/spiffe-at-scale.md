@@ -297,6 +297,8 @@ confirmed", the other says "this key belongs to host X, role Y".
 - **Revocation is "stop renewing" plus "ban now".** Remove the server from the source of record (or
   terminate the instance) and renewal fails. For immediate effect, `spire-server agent ban`. The SPIRE
   docs do not describe revocation-list checking, so do not rely on one.
+- **A ban stops the next credential, not the ones already issued.** It does not reach Entra tokens
+  the workload already holds; see [Revoking a compromised server](#revoking-a-compromised-server).
 - **Role changes** take effect at the next renewal, or immediately by forcing one.
 
 ### Build or adopt
@@ -531,9 +533,48 @@ stateDiagram-v2
 | TPM or motherboard replaced | new EK must be confirmed by the source; old one stops renewing | nothing | nothing |
 | Clone of a disk onto other hardware | refused: the EK is not the recorded one | attestation fails: the key blob will not load | nothing |
 | Decommission | renewal refused | `agent evict` and `agent ban` | nothing |
-| Compromised server | remove from the source of record | `agent ban` first, then investigate | disable the agent identity if the whole workload type is suspect |
+| Compromised server | remove from the source of record | `agent ban`, *after* the kill list entry | kill list first (agent identity, or blueprint if the whole workload type is suspect); then disable the agent identity or delete the federated credential as a backstop. See [below](#revoking-a-compromised-server) |
 | New workload type | nothing | alias + workload entry from Git | blueprint, federated credential, agent identity, role (same pull request) |
 | Workload type retired | nothing | delete the entries | delete the federated credential, blueprint and agent identity |
+
+### Revoking a compromised server
+
+The SVID is short-lived, but the Entra tokens it buys are not. `agent ban` stops new SVIDs, and
+disabling the agent identity in Entra stops new tokens. Neither one touches what the workload
+already holds:
+
+| Credential the workload may hold | Lifetime | After `agent ban` | After Entra disable |
+| --- | --- | --- | --- |
+| JWT-SVID (the federated credential assertion) | up to ~5 min | Entra still exchanges it until `exp` | still buys a T1 (that exchange is with the blueprint), but no new agent identity token |
+| Blueprint exchange token (T1, audience `api://AzureADTokenExchange`) | 60–90 min | still mints **new** agent identity tokens, for any resource the agent may reach | still valid until `exp` *(to be checked in a spike: whether a disabled agent identity can still exchange it)* |
+| Agent identity access token | 60–90 min | accepted by every resource until `exp` | accepted until `exp` |
+
+The worst case: the workload takes a fresh SVID just before the ban, exchanges it for T1, and
+keeps minting access tokens for the life of T1. Each of those tokens can then live another 60–90
+minutes. That is roughly **1.5 to 3 hours**, not the 5 minutes the SVID TTL suggests. Client
+credentials issue no refresh token, so the window ends there.
+
+Entra's Continuous Access Evaluation does not close it either. Entra sends no CAE events to custom
+resources, and the Claims API and MCP server validate JWTs locally. Entra's configurable token
+lifetime has a 10-minute floor; whether it applies to agent identity tokens is unverified. Even if it
+does, it only shortens the window.
+
+The only control that takes effect in seconds is a check at the resource on every call: the kill list
+([Local LLM & Gateway MCP](gateway.md)). Order matters:
+
+1. **Kill list.** Kill the agent identity (`kill-switch-principal`). If the whole workload type is
+   suspect, kill the blueprint (`kill-switch-blueprint`): one entry then blocks every token
+   minted from a cached T1 for any agent of that blueprint. The runbook needs the mapping from
+   SPIFFE ID to blueprint and agent identity, because the ban names neither.
+2. **`spire-server agent ban`**, and remove the server from its source of record, so it gets no
+   new SVID or DevID.
+3. **Entra backstop.** Delete the blueprint's federated credential for that SPIFFE ID if other
+   workloads share the blueprint, or disable the agent identity. Either stops new tokens. Keep the
+   kill list entry until the longest token lifetime has passed.
+
+Microsoft resources such as Graph do not read the kill list. For those, step 3 plus waiting out
+the token lifetime is all there is, unless the resource supports CAE for workload identities
+(not verified for agent identities).
 
 ### The reconcile loop
 
